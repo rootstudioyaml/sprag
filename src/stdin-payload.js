@@ -172,6 +172,28 @@ export function extractContextUsage(stdinJson) {
   };
 }
 
+/**
+ * The main conversation's prompt cache as Claude Code 2.1.333+ reports it
+ * (`prompt_cache`), the desktop mod passing `$.session.usage().promptCache` in
+ * the same shape. Subset used:
+ *   "prompt_cache": { "warm": true, "ttl": "1h", "expires_at": 1764550000 }
+ * `expires_at` is epoch seconds, or null when the last response cached
+ * nothing. Returns `{ ttl, expiresAtMs }` with `expiresAtMs` null in that case,
+ * or null when the key is absent or its ttl is not one of the two buckets: an
+ * older Claude Code, or a payload this reader does not understand, keeps the
+ * transcript-based estimate.
+ */
+export function extractPromptCache(stdinJson) {
+  const pc = stdinJson && stdinJson.prompt_cache;
+  if (!pc || typeof pc !== 'object') return null;
+  if (pc.ttl !== '5m' && pc.ttl !== '1h') return null;
+  const at = typeof pc.expires_at === 'number' ? pc.expires_at : NaN;
+  return {
+    ttl: pc.ttl,
+    expiresAtMs: Number.isFinite(at) && at > 0 ? (at < 1e12 ? at * 1000 : at) : null,
+  };
+}
+
 /** The session the payload belongs to, or null when the field is absent. */
 export function extractSessionId(stdinJson) {
   const id = stdinJson?.session_id;

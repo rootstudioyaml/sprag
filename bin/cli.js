@@ -38,6 +38,7 @@ import {
   extractContextUsage,
   extractEffort,
   extractModel,
+  extractPromptCache,
   extractSessionId,
   extractTranscriptPath,
 } from '../src/stdin-payload.js';
@@ -1230,6 +1231,10 @@ async function main() {
       ? readStarChip({ savedUsd: delegationSaved + (Number(doc2mdTotals?.total) || 0) })
       : null,
     lastActivity,
+    // Claude Code's own cache figures for this session (2.1.333+, and the
+    // desktop mod); when present the TTL chip counts down to them instead of
+    // estimating from the last activity across transcripts.
+    promptCache: isStatusline ? extractPromptCache(stdinJson) : null,
     monthSpend: monthSpendInfo,
     modelShare,
     spikeReport,

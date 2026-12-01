@@ -63,7 +63,8 @@ export function statuslineArgv(settings: Readonly<Record<string, unknown>>): str
  * The JSON Claude Code's statusline would have been fed. Fields the engine has
  * no value for are left out, never zeroed: sprag reads an absent rate_limits as
  * "no data" but a 0 as "0% used". transcript_path is left out because the mod
- * cannot know it, and sprag takes it only for the effort chip.
+ * cannot know it, and sprag takes it only for the effort chip. prompt_cache
+ * lets the cache chip count down to the engine's own expiry time.
  */
 export function statuslinePayload(input: {
   sessionId: string
@@ -96,7 +97,38 @@ export function statuslinePayload(input: {
     payload.rate_limits = limits
   }
   if (usage.cost) payload.cost = { total_cost_usd: usage.cost.usd }
+  const cache = promptCacheOf(usage)
+  if (cache) payload.prompt_cache = cache
   return payload
+}
+
+/**
+ * The engine's prompt cache figures (2.1.333+) as the terminal statusline gets
+ * them in `prompt_cache`: epoch seconds for the expiry, null when nothing is
+ * cached. Read through a local type so the module still type-checks against
+ * engines whose SessionUsage has no promptCache; there it is simply absent and
+ * sprag keeps estimating the countdown from the transcripts.
+ */
+type EnginePromptCache = {
+  isWarm?: unknown
+  expiresAt?: unknown
+  ttl?: unknown
+  lastMissCauses?: unknown
+  recacheTokens?: unknown
+}
+
+export function promptCacheOf(usage: SessionUsage): Record<string, unknown> | undefined {
+  const pc = (usage as { promptCache?: EnginePromptCache }).promptCache
+  if (!pc || (pc.ttl !== '5m' && pc.ttl !== '1h')) return undefined
+  const at = typeof pc.expiresAt === 'number' && Number.isFinite(pc.expiresAt) ? Math.floor(pc.expiresAt / 1000) : null
+  const causes = Array.isArray(pc.lastMissCauses) ? pc.lastMissCauses.filter(c => typeof c === 'string') : undefined
+  return {
+    warm: pc.isWarm === true,
+    ttl: pc.ttl,
+    expires_at: at,
+    ...(causes?.length ? { last_miss_cause: { causes } } : {}),
+    ...(typeof pc.recacheTokens === 'number' ? { recache_tokens_if_cold: pc.recacheTokens } : {}),
+  }
 }
 
 /**

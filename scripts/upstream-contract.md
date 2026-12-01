@@ -21,10 +21,11 @@ This list is the input to `scripts/upstream-watch.mjs`. It is compiled from the 
 - `model.id` and `model.display_name`, including Bedrock and LiteLLM style ids; used by `src/stdin-payload.js:180`.
 - `context_window.used_percentage` and `context_window.context_window_size`; used by `src/stdin-payload.js:164`.
 - `rate_limits.<window>.used_percentage` and `resets_at` for any window key (`five_hour`, `seven_day`, per-model windows), plus `used_usd` and `limit_usd` on a gateway spend limit (2.1.284+); used by `src/stdin-payload.js:99`.
+- `prompt_cache.ttl` and `prompt_cache.expires_at` (2.1.333+), the bucket and expiry the TTL chip counts down to instead of its transcript estimate; used by `src/stdin-payload.js:186`.
 - `effort.level`, absent for models without an effort setting; used by `src/stdin-payload.js:215`.
 - `session_id` and `transcript_path`; used by `src/stdin-payload.js:177` and `src/stdin-payload.js:230`.
 - Statusline refresh cadence and the payload being sent on stdin as one JSON blob every refresh; used by `src/stdin-payload.js:27`.
-- The desktop app Code tab never runs `statusLine.command`; the `sprag-statusline` mod covers it with the `claude-code` mod API (`atom`, `read`, `update`, `Register`, `SessionUsage`); used by `mod/sprag-statusline/hooks/register.tsx:1`.
+- The desktop app Code tab never runs `statusLine.command`; the `sprag-statusline` mod covers it with the `claude-code` mod API (`atom`, `read`, `update`, `Register`, `SessionUsage`); used by `mod/sprag-statusline/hooks/register.tsx:1`. `SessionUsage.promptCache` (2.1.333+: `isWarm`, `expiresAt` in epoch ms, `ttl`, `lastMissCauses`, `recacheTokens`) is passed on as `prompt_cache`; used by `mod/sprag-statusline/hooks/register.tsx` `promptCacheOf`.
 
 ## (c) Hook events and payloads
 

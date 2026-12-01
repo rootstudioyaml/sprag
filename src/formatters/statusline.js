@@ -993,7 +993,15 @@ function buildPeriodSeg(options, c, verbose) {
  * Which cache bucket the session is in, and the countdown length that follows
  * from it: `{ is1h, bucketLabel, bucketColor, ttlSeconds }`.
  */
-function resolveTtlBucket(ttl, ttlBucket) {
+function resolveTtlBucket(ttl, ttlBucket, promptCache) {
+  // Claude Code's own report of the bucket the last request wrote is a
+  // measurement of this very session, so it settles what the transcript split
+  // and the gateway guess below can only estimate. A pinned bucket still wins:
+  // it exists for providers whose reports cannot be trusted.
+  if (promptCache && (promptCache.ttl === '5m' || promptCache.ttl === '1h') && ttlBucket !== '5m' && ttlBucket !== '1h') {
+    const is1h = promptCache.ttl === '1h';
+    return { is1h, bucketLabel: promptCache.ttl, bucketColor: is1h ? GREEN : YELLOW, ttlSeconds: is1h ? 3600 : 300 };
+  }
   // TTL dominance → color signal (1h = good, 5m = warning).
   // The subscription plan fixes this, so the bucket rarely changes — it's the countdown that matters.
   // When ttl.total === 0 (no cache writes observed in the window), we cannot
@@ -1029,8 +1037,16 @@ function resolveTtlBucket(ttl, ttlBucket) {
  * Cache TTL chip: the countdown on the last call's cache entry, or just the
  * bucket when the timer is off or there is no last call.
  */
-function buildTtlSeg({ ttl, ttlBucket, lastActivity }, timer, c, isIcon, verbose, g) {
-  const { is1h, bucketLabel, bucketColor, ttlSeconds } = resolveTtlBucket(ttl, ttlBucket);
+function buildTtlSeg({ ttl, ttlBucket, lastActivity, promptCache }, timer, c, isIcon, verbose, g) {
+  const { is1h, bucketLabel, bucketColor, ttlSeconds } = resolveTtlBucket(ttl, ttlBucket, promptCache);
+  // With Claude Code's figures in hand the countdown runs to its expiry time.
+  // A null expiry there means the last response cached nothing, so there is no
+  // clock to show, only the bucket; estimating one from other sessions'
+  // activity would count down a cache this session does not have.
+  const reported = promptCache && (promptCache.ttl === '5m' || promptCache.ttl === '1h');
+  if (reported) {
+    lastActivity = Number.isFinite(promptCache.expiresAtMs) ? promptCache.expiresAtMs - ttlSeconds * 1000 : null;
+  }
 
   // TTL countdown — how much time is left on the last API call's cache entry.
   // Matches Anthropic's actual prompt-cache behaviour: each call starts a fresh
@@ -1907,7 +1923,7 @@ export function formatReport(data, { color = true, verbose: verboseOpt = false, 
     usage: buildUsageSegs(caps, capWarn, c, isIcon, verbose, g, color, mode),
     ctx: buildCtxSeg(ctxLive, contextWindow, c, isIcon, verbose, g),
     compactions: buildCompactionsSeg(data.compactions, c, isIcon, verbose, g),
-    ttl: buildTtlSeg({ ttl, ttlBucket: data.ttlBucket, lastActivity }, timer, c, isIcon, verbose, g),
+    ttl: buildTtlSeg({ ttl, ttlBucket: data.ttlBucket, lastActivity, promptCache: data.promptCache }, timer, c, isIcon, verbose, g),
     // Model, then the effort that qualifies it: the same model answers
     // differently at `low` and at `max`, and the pair is one glance.
     model: buildModelSeg(model, c, isIcon, g),

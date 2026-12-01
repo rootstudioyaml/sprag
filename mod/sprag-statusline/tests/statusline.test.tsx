@@ -18,13 +18,13 @@ const done = (exitCode: number, stdout: string) => ({
 type Ran = { argv: string[]; stdin?: string; timeoutMs?: number }
 
 /** The engine's side of a session on the given surface, with the statusline's output as `output`. */
-function world(on: any, surface: 'desktop' | 'terminal', output: { exitCode: number; stdout: string; deny?: string }, settings = {}) {
+function world(on: any, surface: 'desktop' | 'terminal', output: { exitCode: number; stdout: string; deny?: string }, settings = {}, usage: object = USAGE) {
   const ran: Ran[] = []
   on('session.surfaces', () => ({ value: [surface] }))
   on('session.id', () => ({ value: 's1' }))
   on('session.cwd', () => ({ value: '/work/app' }))
   on('session.model', () => ({ value: 'claude-opus-4-7' }))
-  on('session.usage', () => ({ value: USAGE }))
+  on('session.usage', () => ({ value: usage }))
   on('settings.read', () => ({ value: settings }))
   on('process.run', (_$: unknown, e: { argv: readonly string[]; init?: { stdin?: string; timeoutMs?: number } }) => {
     ran.push({ argv: [...e.argv], stdin: e.init?.stdin, timeoutMs: e.init?.timeoutMs })
@@ -177,6 +177,29 @@ test('an engine at 2.1.326 or later scrolls a wide line instead of wrapping it',
   expect(box.props.overflowX).toBe('scroll')
   expect(text.props.wrap).toBe('clip')
   expect(text.text).toBe('Opus | Ctx 12%')
+})
+
+test('the engine prompt cache reaches the statusline as prompt_cache, in epoch seconds', async ($, on) => {
+  const w = world(on, 'desktop', { exitCode: 0, stdout: 'x\n' }, {}, {
+    ...USAGE,
+    promptCache: { isWarm: true, expiresAt: 1_791_781_200_500, ttl: '1h', lastMissCauses: ['tools_changed'], recacheTokens: 42_000 },
+  })
+  on('turn.complete', () => ({ text: '' }))
+  await completeTurn($)
+  expect(JSON.parse(w.ran[0].stdin ?? '{}').prompt_cache).toEqual({
+    warm: true,
+    ttl: '1h',
+    expires_at: 1_791_781_200,
+    last_miss_cause: { causes: ['tools_changed'] },
+    recache_tokens_if_cold: 42_000,
+  })
+})
+
+test('a cold prompt cache is passed with a null expiry, not a made-up one', async ($, on) => {
+  const w = world(on, 'desktop', { exitCode: 0, stdout: 'x\n' }, {}, { ...USAGE, promptCache: { isWarm: false, ttl: '5m' } })
+  on('turn.complete', () => ({ text: '' }))
+  await completeTurn($)
+  expect(JSON.parse(w.ran[0].stdin ?? '{}').prompt_cache).toEqual({ warm: false, ttl: '5m', expires_at: null })
 })
 
 test('session.usage figures reach the statusline as its stdin keys', async ($, on) => {
