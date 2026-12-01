@@ -246,7 +246,10 @@ test('a session that switched model is priced model by model, through the cache 
     assert.ok(Math.abs(total - (haiku + fable)) < 0.011, `priced ${total}, expected ${haiku + fable}`);
     assert.ok(Math.abs(total - atOneRate) > 1, 'not the whole session at the representative rate');
     // Transcript pricing only: the statusline run above left a usage ledger in this sandbox.
-    const month = monthSpend(all, new Date(now), { ledger: false });
+    // The month is the first request's, so a run in the first four hours of a
+    // month does not cut the Haiku requests off at the month line (CI on
+    // 2026-12-01 00:32 UTC failed here).
+    const month = monthSpend(all, new Date(now - 4 * HOUR), { ledger: false });
     assert.ok(Math.abs(month.usd - (haiku + fable)) < 1e-9);
     assert.equal(month.sessions, 1, 'two priced parts are still one session');
   }
