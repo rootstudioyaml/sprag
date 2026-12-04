@@ -375,6 +375,10 @@ test('Claude context: the newest main-thread prompt, skipping sidechain lines, w
   assert.deepEqual(row(dataDir).context, { tokens: 166_000, window: null, pct: null });
   writeJson(dataDir, 'ctx-window.json', { sessions: { 'sid-100': { size: 1_000_000, ts: Date.now() } } });
   assert.deepEqual(row(dataDir).context, { tokens: 166_000, window: 1_000_000, pct: 17 });
+  // The auto-compact window the statusline counted against is the one that applies.
+  writeJson(dataDir, 'ctx-window.json', { sessions: { 'sid-100': { size: 1_000_000, ts: Date.now(), compact: 500_000 } } });
+  assert.deepEqual(row(dataDir).context, { tokens: 166_000, window: 500_000, pct: 33 });
+  writeJson(dataDir, 'ctx-window.json', { sessions: { 'sid-100': { size: 1_000_000, ts: Date.now() } } });
   // No usage line in the tail: nothing to report.
   writeTranscript(claudeDir, 'sid-100', [use('t1', 'Bash')]);
   assert.equal(row(dataDir).context, null);

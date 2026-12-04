@@ -212,7 +212,7 @@ test('session.usage figures reach the statusline as its stdin keys', async ($, o
     cwd: '/work/app',
     workspace: { current_dir: '/work/app', project_dir: '/work/app' },
     model: { id: 'claude-opus-4-7', display_name: 'claude-opus-4-7' },
-    context_window: { context_window_size: 1_000_000, used_percentage: 12 },
+    context_window: { context_window_size: 1_000_000, used_percentage: 12, total_input_tokens: 120_000 },
     rate_limits: {
       five_hour: { used_percentage: 41.5, resets_at: 1_791_781_200 },
       seven_day: { used_percentage: 7 },

@@ -44,6 +44,7 @@ import {
 } from '../src/stdin-payload.js';
 
 import { ultracodeChipState } from '../src/ultracode.js';
+import { liveContextFor } from '../src/ctx-fill.js';
 
 import { parseAllSessions, sessionsSince, getLastUserMessageTime, flushPendingSessionCache, parseStats } from '../src/parser.js';
 import {
@@ -799,11 +800,21 @@ async function main() {
       } catch (e) { debug('session-effort:record', e); }
       // Recorded here too: a fresh session can render before it has any request
       // in the analysis window, and its first prompt is briefed from this.
-      const ctxLive = extractContextUsage(stdinJson);
+      const ctxLive = liveContextFor(stdinJson, {
+        root: process.cwd(),
+        model: liveModelIdOf(stdinJson),
+        sessionId: extractSessionId(stdinJson),
+      });
       if (ctxLive?.size) {
         try {
           const { recordLiveWindow } = await import('../src/ctx-window-cache.js');
-          recordLiveWindow(extractSessionId(stdinJson), ctxLive.size, Date.now(), liveModelIdOf(stdinJson));
+          recordLiveWindow(
+            extractSessionId(stdinJson),
+            ctxLive.size,
+            Date.now(),
+            liveModelIdOf(stdinJson),
+            ctxLive.basis === 'compact' ? ctxLive.window : null,
+          );
         } catch (e) { debug('ctx-window-cache:record', e); }
       }
       if (caps || model) {
@@ -882,13 +893,27 @@ async function main() {
       debug('session-effort:record', e);
     }
   }
-  const ctxLive = extractContextUsage(stdinJson);
+  // Counted against the auto-compact window (src/ctx-fill.js), so every screen
+  // shows the same percentage. Only the statusline reads the settings for it.
+  const ctxLive = isStatusline
+    ? liveContextFor(stdinJson, {
+      root: process.cwd(),
+      model: liveModelIdOf(stdinJson),
+      sessionId: extractSessionId(stdinJson),
+    })
+    : extractContextUsage(stdinJson);
   // The prompt-submit briefing has no payload field for the window, so it reads
   // back what this render was told (see src/ctx-window-cache.js).
   if (isStatusline && ctxLive?.size) {
     try {
       const { recordLiveWindow } = await import('../src/ctx-window-cache.js');
-      recordLiveWindow(extractSessionId(stdinJson), ctxLive.size, Date.now(), liveModelIdOf(stdinJson));
+      recordLiveWindow(
+        extractSessionId(stdinJson),
+        ctxLive.size,
+        Date.now(),
+        liveModelIdOf(stdinJson),
+        ctxLive.basis === 'compact' ? ctxLive.window : null,
+      );
     } catch (e) {
       debug('ctx-window-cache:record', e);
     }

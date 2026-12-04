@@ -1121,9 +1121,14 @@ function buildCtxSeg(ctxLive, contextWindow, c, isIcon, verbose, g) {
   // Context chip. Two data sources, best first:
   //
   //  1. Live fill level from Claude Code's stdin (`context_window.used_percentage`)
-  //     — the current session's actual usage, refreshed every render. Rendered
-  //     as `📦 68%` and colored by fill (green <70, yellow 70–89, red 90+),
-  //     matching the cap-segment tone scale.
+  //     — the current session's actual usage, refreshed every render. The
+  //     percentage counts against the auto-compact window when one is set
+  //     (`Ctx 68% of 500k`), the same base Claude Code 2.1.336+ uses. Payloads
+  //     from older builds and the desktop mod arrive against the full window;
+  //     src/ctx-fill.js recomputes those, so every screen agrees. `verbose` adds
+  //     the full-window figure (`(34% of 1M)`). Rendered as `📦 68%` and colored
+  //     by that percentage (green <70, yellow 70–89, red 90+), matching the
+  //     cap-segment tone scale.
   //  2. Fallback (table view / older Claude Code): transcript-inferred window
   //     size. Note the semantics: `size === '1M'` means a real request already
   //     carried >210k input tokens — actual heavy usage, not just the model
@@ -1134,10 +1139,17 @@ function buildCtxSeg(ctxLive, contextWindow, c, isIcon, verbose, g) {
   if (ctxLive && Number.isFinite(ctxLive.usedPct)) {
     const pct = Math.max(0, Math.round(ctxLive.usedPct));
     const tone = pct >= 90 ? RED : pct >= 70 ? YELLOW : GREEN;
-    const sizeLabel = ctxLive.size
-      ? (ctxLive.size >= 900_000 ? '1M' : `${Math.round(ctxLive.size / 1000)}k`)
-      : null;
-    const longLabel = sizeLabel ? `${pct}% of ${sizeLabel}` : `${pct}%`;
+    // A fixture without `window` is a plain full-window reading.
+    const win = ctxLive.window !== undefined ? ctxLive.window : ctxLive.size;
+    const windowLabel = (n) => (n >= 900_000 ? '1M' : `${Math.round(n / 1000)}k`);
+    const sizeLabel = win ? windowLabel(win) : null;
+    let longLabel = sizeLabel ? `${pct}% of ${sizeLabel}` : `${pct}%`;
+    if (
+      verbose && ctxLive.basis === 'compact' && Number.isFinite(ctxLive.fullPct)
+      && ctxLive.size && win && win < ctxLive.size
+    ) {
+      longLabel += ` (${ctxLive.fullPct}% of ${windowLabel(ctxLive.size)})`;
+    }
     if (isIcon && verbose) {
       ctxSeg = `${c(tone)}${g.ctx} Ctx ${longLabel}${c(RESET)}`;
     } else if (isIcon) {

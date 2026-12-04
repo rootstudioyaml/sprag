@@ -158,18 +158,40 @@ export function bedrockDisplayFromId(id) {
  * Live context usage from Claude Code's stdin payload (`context_window`).
  * More accurate than inferring from transcripts: it's the CURRENT session's
  * real fill level, updated every refresh. Shape (subset):
- *   "context_window": { "context_window_size": 200000, "used_percentage": 68 }
+ *   "context_window": {
+ *     "context_window_size": 1000000,   // the model's full window
+ *     "total_input_tokens": 340000,     // tokens in the context right now
+ *     "used_percentage": 68             // see below
+ *   }
+ *
+ * What `used_percentage` is measured against depends on the Claude Code build:
+ * 2.1.336+ divides by the auto-compact window when one is set (500k above, so
+ * 340k reads 68), older builds and the desktop mod divide by the full window
+ * (34 for the same session). `context_window_size` and `total_input_tokens`
+ * mean the same thing in both, which is what src/ctx-fill.js uses to tell the
+ * two apart.
+ *
+ * Returns `{ usedPct, size, tokens }`, each null when its field is absent or
+ * unusable, or null when there is neither a percentage nor a window size. A new
+ * session's first render has no percentage yet (Claude Code sends null at zero
+ * tokens), and its window size is still worth recording.
  */
 export function extractContextUsage(stdinJson) {
   const cw = stdinJson && stdinJson.context_window;
   if (!cw || typeof cw !== 'object') return null;
-  const usedPct = normalizePct(cw.used_percentage);
-  const size = Number(cw.context_window_size);
-  if (usedPct === null) return null;
-  return {
-    usedPct,
-    size: Number.isFinite(size) && size > 0 ? size : null,
+  // Same trap as normalizePct: Number(null|''|[]) is 0, so only a real number
+  // or a numeric string counts.
+  const num = (raw) => {
+    if (typeof raw === 'string' && raw.trim() !== '') raw = Number(raw);
+    return typeof raw === 'number' && Number.isFinite(raw) ? raw : null;
   };
+  const usedPct = normalizePct(cw.used_percentage);
+  const rawSize = num(cw.context_window_size);
+  const size = rawSize !== null && rawSize > 0 ? rawSize : null;
+  if (usedPct === null && size === null) return null;
+  const rawTokens = num(cw.total_input_tokens);
+  const tokens = rawTokens !== null && rawTokens >= 0 ? rawTokens : null;
+  return { usedPct, size, tokens };
 }
 
 /**

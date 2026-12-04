@@ -26,7 +26,7 @@ import { readdirSync, statSync, openSync, readSync, closeSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { dirname, join, sep } from 'node:path';
 import { loadRecentSnapshot } from './caps-cache.js';
-import { liveModelFor, liveWindowFor } from './ctx-window-cache.js';
+import { liveCompactWindowFor, liveModelFor, liveWindowFor } from './ctx-window-cache.js';
 import { peekCached } from './session-cache.js';
 import { sessionCostAcross } from './claude-price.js';
 import { labelForKey, windowLabel } from './window-labels.js';
@@ -182,6 +182,9 @@ export function claudeUsage({ cache, transcript, sessionId, env, now }) {
  * from its own cache entry (a subagent's are not added), and null when the
  * transcript has no entry yet.
  *
+ * `context.window` is the auto-compact window the statusline counted against
+ * when it recorded one, otherwise the full window it reported.
+ *
  * @returns {{ model: string|null, modelName: string|null,
  *             context: { tokens: number, window: number|null, pct: number|null }|null,
  *             usage: object|null, compactions: number|null }}
@@ -199,7 +202,7 @@ export function claudeSessionDetail({ sessionId, transcript, dataDir, cache, env
       if (wide) tokens = lastContextTokens(wide);
     }
     if (tokens !== null) {
-      const window = liveWindowFor(sessionId, ctxPath);
+      const window = liveCompactWindowFor(sessionId, ctxPath) ?? liveWindowFor(sessionId, ctxPath);
       detail.context = { tokens, window, pct: window ? Math.round(tokens / window * 100) : null };
     }
     detail.usage = claudeUsage({ cache, transcript, sessionId, env, now });

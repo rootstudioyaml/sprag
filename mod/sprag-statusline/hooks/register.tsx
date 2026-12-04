@@ -80,9 +80,13 @@ export function statuslinePayload(input: {
     model: { id: input.model, display_name: input.model },
   }
   if (usage.context.percent !== undefined) {
+    // The mod's percent counts against the full window. The token count lets
+    // the CLI work out which window a percentage used and recount it against
+    // the auto-compact window, so this screen agrees with the others.
     payload.context_window = {
       context_window_size: usage.context.window,
       used_percentage: usage.context.percent,
+      ...(Number.isFinite(usage.context.tokens) ? { total_input_tokens: usage.context.tokens } : {}),
     }
   }
   if (usage.rateLimits.length) {

@@ -30,7 +30,7 @@ import { readFileSync, writeFileSync, existsSync, mkdirSync, statSync, openSync,
 import { join } from 'node:path';
 import { userDataDir } from './paths.js';
 import { resolveModelId, isOneMillionModel, effectiveWindow, canonicalModelId } from './compact-window.js';
-import { liveWindowFor, liveModelFor, liveWindowsByModel } from './ctx-window-cache.js';
+import { liveWindowFor, liveCompactWindowFor, liveModelFor, liveWindowsByModel } from './ctx-window-cache.js';
 import { routingEnabled } from './routing-switch.js';
 
 // Context tiers as a fraction of the session's context window. Tier 1 warns
@@ -91,8 +91,13 @@ function saveState(state, now) {
  * statusline for this session, so the briefing and the statusline count against
  * the same window. The model id cannot stand in for it: a model that is 1M
  * without a `[1m]` suffix reads as 200k there.
+ *
+ * `liveCompact` is the auto-compact window the statusline actually counted this
+ * session against. It outranks the settings lookup for the cap: the statusline
+ * also sees a window no settings file mentions (the server's default for the
+ * account), and the briefing has to warn at the same fill the statusline shows.
  */
-export function ctxWindowFor(observedMax = 0, root = process.cwd(), { liveWindow = null } = {}) {
+export function ctxWindowFor(observedMax = 0, root = process.cwd(), { liveWindow = null, liveCompact = null } = {}) {
   let modelWindow = observedMax > WINDOW_1M_MIN_INPUT ? 1_000_000 : 200_000;
   const reported = Number.isFinite(liveWindow) && liveWindow > 0;
   if (reported) modelWindow = liveWindow;
@@ -119,7 +124,7 @@ export function ctxWindowFor(observedMax = 0, root = process.cwd(), { liveWindow
       const seen = key ? liveWindowsByModel().find((e) => same(e.model)) : null;
       if (seen) modelWindow = window = Math.max(seen.size, modelWindow);
     }
-    const cap = effectiveWindow(root).value;
+    const cap = Number.isFinite(liveCompact) && liveCompact > 0 ? liveCompact : effectiveWindow(root).value;
     if (cap !== null && cap < window) {
       window = cap;
       compactCapped = true;
@@ -132,7 +137,7 @@ export function ctxWindowFor(observedMax = 0, root = process.cwd(), { liveWindow
  * Last request's input size for THIS session, from the transcript tail.
  * Reads at most TAIL_BYTES — prompt-submit hooks must stay fast.
  */
-export function sessionCtx(transcriptPath, { root = process.cwd(), liveWindow = null } = {}) {
+export function sessionCtx(transcriptPath, { root = process.cwd(), liveWindow = null, liveCompact = null } = {}) {
   let size;
   try { size = statSync(transcriptPath).size; } catch { return null; }
   const start = Math.max(0, size - TAIL_BYTES);
@@ -158,7 +163,7 @@ export function sessionCtx(transcriptPath, { root = process.cwd(), liveWindow = 
     if (total > 0) { input = total; maxInput = Math.max(maxInput, total); }
   }
   if (input == null) return null;
-  const { window, modelWindow, compactCapped } = ctxWindowFor(maxInput, root, { liveWindow });
+  const { window, modelWindow, compactCapped } = ctxWindowFor(maxInput, root, { liveWindow, liveCompact });
   return { input, window, modelWindow, compactCapped, pct: input / window };
 }
 
@@ -246,6 +251,7 @@ export function seedSessionBriefed(sessionId, signatures, now = Date.now()) {
 export async function runBrief({ sessionId, transcriptPath, root = process.cwd(), now = Date.now() }) {
   if (!sessionId) return null;
   const liveWindow = liveWindowFor(sessionId);
+  const liveCompact = liveCompactWindowFor(sessionId);
   const liveModel = liveModelFor(sessionId);
   const state = loadState();
   const s = state.sessions[sessionId] || { ctxTier: 0, briefed: [] };
@@ -253,7 +259,7 @@ export async function runBrief({ sessionId, transcriptPath, root = process.cwd()
   const urgent = [];
 
   // ── context tier crossing (per-session) ──
-  const ctx = transcriptPath ? sessionCtx(transcriptPath, { root, liveWindow }) : null;
+  const ctx = transcriptPath ? sessionCtx(transcriptPath, { root, liveWindow, liveCompact }) : null;
   if (ctx) {
     const tier = ctxTierOf(ctx.pct);
     // The tier is not monotonic: auto-compaction drops the live context back to

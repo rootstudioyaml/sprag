@@ -13,8 +13,13 @@
  * reads it back to look up the session's own `modelSettings` entry, which a
  * settings-only lookup cannot see when the model was picked with `/model`.
  *
+ * The auto-compact window the statusline counted this session's percentage
+ * against (`compact`) is stored too, when it knew one. The briefing and `sprag
+ * bar` read it back so their percentages use the same window as the statusline,
+ * including a server default that no settings file mentions.
+ *
  * State: <stateDir>/ctx-window.json
- *   { sessions: { [session_id]: { size, ts, model? } } }
+ *   { sessions: { [session_id]: { size, ts, model?, compact? } } }
  * Entries untouched for 7 days are pruned on write.
  */
 
@@ -43,14 +48,22 @@ function load(path = ctxWindowCachePath()) {
 
 const validSize = (size) => Number.isFinite(size) && size > 0;
 
-/** Record the window the statusline payload reported. Returns true when the file was written. */
-export function recordLiveWindow(sessionId, size, now = Date.now(), model = null) {
+/**
+ * Record the window the statusline payload reported, and the auto-compact
+ * window its percentage was counted against when there is one. Returns true
+ * when the file was written.
+ */
+export function recordLiveWindow(sessionId, size, now = Date.now(), model = null, compact = null) {
   if (typeof sessionId !== 'string' || sessionId === '' || !validSize(size)) return false;
   const m = typeof model === 'string' && model !== '' ? model : undefined;
+  const c = validSize(compact) ? compact : undefined;
   const state = load();
   const prev = state.sessions[sessionId];
-  if (prev && prev.size === size && prev.model === m && now - prev.ts < REFRESH_MS) return false;
-  state.sessions[sessionId] = m ? { size, ts: now, model: m } : { size, ts: now };
+  if (prev && prev.size === size && prev.model === m && prev.compact === c && now - prev.ts < REFRESH_MS) return false;
+  const entry = { size, ts: now };
+  if (m) entry.model = m;
+  if (c) entry.compact = c;
+  state.sessions[sessionId] = entry;
   for (const [id, s] of Object.entries(state.sessions)) {
     if (!s || !Number.isFinite(s.ts) || now - s.ts > PRUNE_MS) delete state.sessions[id];
   }
@@ -66,6 +79,16 @@ export function liveWindowFor(sessionId, file = ctxWindowCachePath()) {
   if (typeof sessionId !== 'string' || sessionId === '') return null;
   const s = load(file).sessions[sessionId];
   return s && validSize(s.size) ? s.size : null;
+}
+
+/**
+ * The auto-compact window the session's statusline counted against, or null
+ * when it recorded none. `file` is as in liveWindowFor.
+ */
+export function liveCompactWindowFor(sessionId, file = ctxWindowCachePath()) {
+  if (typeof sessionId !== 'string' || sessionId === '') return null;
+  const s = load(file).sessions[sessionId];
+  return s && validSize(s.compact) ? s.compact : null;
 }
 
 /**
