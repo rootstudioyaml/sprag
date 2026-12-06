@@ -37,12 +37,26 @@ struct Session: Decodable, Identifiable {
     let cpuPct: Double?; let model: String?; let modelName: String?; let effort: String?; let context: Ctx?; let usage: SUsage?
     let compactions: Int?   // times the conversation was compacted; optional so a snapshot from an older sprag still decodes
     let title: String?      // what the session is about (rename, last prompt, topic); optional so a snapshot from an older sprag still decodes
+    let waitingFor: String? // why it waits for the user, in Claude Code's words ("dialog open"); optional so a snapshot from an older sprag still decodes
     var id: Int { pid }
     /** What a row calls the session: its title, else Claude Code's own name, which is often the folder plus a number. */
     var label: String { if let t = title, !t.isEmpty { return t }; return name ?? agent }
     /** The tooltip form: the title and the name under it, or one of them when they are the same. */
     var fullName: String { let n = name ?? agent; return label == n ? n : label + "\n" + n }
 }
+/** Why a session waits for the user, in Korean: Claude Code's known words translated, anything else as it came, nil when it does not say. */
+func waitingLabel(_ s: Session) -> String? {
+    guard let w = s.waitingFor?.trimmingCharacters(in: .whitespaces), !w.isEmpty else { return nil }
+    switch w {
+    case "dialog open": return "확인 창 열림"
+    case "input needed": return "입력 필요"
+    case "sandbox request": return "샌드박스 허용 요청"
+    case "goal proposal": return "목표 제안 확인"
+    default: return w
+    }
+}
+/** Whether a session waits for the user: its state says so, or it names a reason. */
+func needsUser(_ s: Session) -> Bool { s.state == "waiting" || waitingLabel(s) != nil }
 struct Totals: Decodable { let sessions: Int; let busy: Int; let subagents: Int; let cpu: Double?; let rssMb: Double?; let procs: Int?; let costUsd: Double? }
 struct Animal: Decodable { let grade: String; let emoji: String }
 struct NextS: Decodable { let grade: String; let emoji: String; let name: String; let floorPct: Double?; let pass: Double?; let needDlg: Bool? }
@@ -178,24 +192,50 @@ func census() -> [Int32: Proc] {
 var ARGBUF = [UInt8](repeating: 0, count: 1_048_576)
 let SID_KEY = Array("CLAUDE_CODE_SESSION_ID=".utf8), PID_KEY = Array("CLAUDE_PID=".utf8), APP_KEY = Array("__CFBundleIdentifier=".utf8)
 /**
+ * Where a process came from. sid and cpid: the Claude session that started it. tool: the name a Claude Code built-in runs
+ * under (its grep is the claude binary started as `ugrep`). argSid: a session id found in an argument's path under the
+ * session's temp folder (`tail -f /tmp/claude-501/<project>/<session id>/...`), for a system binary whose environment is hidden.
+ */
+struct Origin { var sid: String?; var cpid: Int32?; var title: String?; var bundle: String?; var vars: Int; var tool: String?; var argSid: String?; var readable: Bool { vars > 0 } }
+let ARG_SID = try! NSRegularExpression(pattern: "/claude-\\d+/[^/]+/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})/")
+let VERSION_NAME = try! NSRegularExpression(pattern: "^\\d+\\.\\d+\\.\\d+")
+/** A Claude Code built-in's own name: the executable is claude (or a versioned install of it) and argv[0] names something else. */
+func builtinTool(exe: String, argv0: String) -> String? {
+    let e = (exe as NSString).lastPathComponent, a = (argv0 as NSString).lastPathComponent
+    let isClaude = e == "claude" || VERSION_NAME.firstMatch(in: e, range: NSRange(e.startIndex..., in: e)) != nil
+    // A versioned install (`.../versions/2.1.0`) runs Claude Code itself as argv[0] "claude": that is no built-in.
+    return isClaude && !a.isEmpty && a != e && a != "claude" ? a : nil
+}
+/**
  * The Claude session that started a process. Claude Code puts its session id and its own pid in the environment of every
  * child, and a child that was detached keeps them. Only those two values are read; nothing else of the environment is kept.
  */
-func claudeOrigin(_ pid: Int32) -> (sid: String?, cpid: Int32?, title: String?, bundle: String?, vars: Int) {
+func claudeOrigin(_ pid: Int32) -> Origin {
     var mib: [Int32] = [CTL_KERN, KERN_PROCARGS2, pid]
     var size = ARGBUF.count
-    guard sysctl(&mib, 3, &ARGBUF, &size, nil, 0) == 0, size > 8 else { return (nil, nil, nil, nil, 0) }
+    guard sysctl(&mib, 3, &ARGBUF, &size, nil, 0) == 0, size > 8 else { return Origin(vars: 0) }
     let argc = ARGBUF.withUnsafeBytes { $0.load(as: Int32.self) }
     var i = 4
     while i < size && ARGBUF[i] != 0 { i += 1 }    // the executable path
+    let exe = String(decoding: ARGBUF[4..<min(i, 4 + 1024)], as: UTF8.self)
     while i < size && ARGBUF[i] == 0 { i += 1 }
-    var left = argc, argv: [String] = []
+    var left = argc, argv: [String] = [], argSid: String? = nil
+    let mark = Array("/claude-".utf8)
     while left > 0 && i < size {
         let at = i
         while i < size && ARGBUF[i] != 0 { i += 1 }
         if argv.count < 4 { argv.append(String(decoding: ARGBUF[at..<min(i, at + 200)], as: UTF8.self)) }
+        // Every argument, not only the first four: a session id in a path under the session's temp folder.
+        if argSid == nil && i - at > mark.count {
+            let end = min(i, at + 600)
+            if (at..<(end - mark.count + 1)).contains(where: { j in ARGBUF[j] == mark[0] && (1..<mark.count).allSatisfy { ARGBUF[j + $0] == mark[$0] } }) {
+                let a = String(decoding: ARGBUF[at..<end], as: UTF8.self)
+                if let m = ARG_SID.firstMatch(in: a, range: NSRange(a.startIndex..., in: a)), let r = Range(m.range(at: 1), in: a) { argSid = String(a[r]) }
+            }
+        }
         i += 1; left -= 1
     }
+    let tool = builtinTool(exe: exe, argv0: argv.first ?? "")
     // What the process is running, for programs whose own name says little (node, Python, a shell): the script, never its options.
     var title: String? = nil
     if let first = argv.first {
@@ -215,7 +255,13 @@ func claudeOrigin(_ pid: Int32) -> (sid: String?, cpid: Int32?, title: String?, 
         else if has(APP_KEY, at, i) { bundle = String(decoding: ARGBUF[(at + APP_KEY.count)..<i], as: UTF8.self) }
         i += 1
     }
-    return (sid, cpid, title.map { String($0.prefix(34)) }, bundle, vars)
+    return Origin(sid: sid, cpid: cpid, title: title.map { String($0.prefix(34)) }, bundle: bundle, vars: vars, tool: tool, argSid: argSid)
+}
+/** When a process started, in seconds since 1970. */
+func procStart(_ pid: Int32) -> UInt64? {
+    var info = proc_bsdinfo()
+    let size = Int32(MemoryLayout<proc_bsdinfo>.size)
+    return proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, &info, size) == size ? info.pbi_start_tvsec : nil
 }
 /** The program the system holds responsible for a process: the app behind a virtual machine or an XPC helper. Optional: without it those helpers count as other programs. */
 typealias ResponsibleFn = @convention(c) (pid_t) -> pid_t
@@ -507,16 +553,18 @@ func sprag(_ args: [String], timeout: Double, cwd: String? = nil, _ done: @escap
 
 /** Whole-machine CPU and memory, the figures Activity Monitor shows. */
 final class Machine {
-    private var last: [UInt64]?
+    private var last: [UInt32]?
     func cpu() -> Double? {  // fraction busy since the previous call
         var info = host_cpu_load_info_data_t()
         var count = mach_msg_type_number_t(MemoryLayout<host_cpu_load_info_data_t>.stride / MemoryLayout<integer_t>.stride)
         let kr = withUnsafeMutablePointer(to: &info) { p in p.withMemoryRebound(to: integer_t.self, capacity: Int(count)) { host_statistics(mach_host_self(), HOST_CPU_LOAD_INFO, $0, &count) } }
         guard kr == KERN_SUCCESS else { return nil }
-        let now = [UInt64(info.cpu_ticks.0), UInt64(info.cpu_ticks.1), UInt64(info.cpu_ticks.2), UInt64(info.cpu_ticks.3)]  // user, system, idle, nice
+        let now: [UInt32] = [info.cpu_ticks.0, info.cpu_ticks.1, info.cpu_ticks.2, info.cpu_ticks.3]  // user, system, idle, nice
         defer { last = now }
         guard let before = last else { return nil }
-        let d = zip(now, before).map { $0 >= $1 ? Double($0 - $1) : 0 }
+        // The counters are 32 bits wide and wrap after some weeks without a restart. The wrapping difference is still the
+        // true one. Counted as zero, a wrapped idle counter made one reading show the machine as flat out.
+        let d = zip(now, before).map { Double($0 &- $1) }
         let total = d.reduce(0, +)
         return total > 0 ? (d[0] + d[1] + d[3]) / total : nil
     }
@@ -569,7 +617,7 @@ final class Model: ObservableObject {
     var censusReady = false                    // CPU is a difference, so it needs two readings
     private var cpuSeen: [Int32: Double] = [:]
     private var cpuSeenAt = 0.0
-    private var origins: [Int32: (start: UInt64, sid: String?, cpid: Int32?, title: String?, readable: Bool)] = [:]
+    private var origins: [Int32: (start: UInt64, origin: Origin)] = [:]
     private var inherited: [Int32: (start: UInt64, sid: String?, cpid: Int32?)] = [:]   // a top whose own environment is hidden: what a descendant said
     var ownerOf: [Int32: Int] = [:]            // process: the session it is charged to, or -1 for one an ended session left
     var labelOf: [Int32: String] = [:]         // process of a live session: the name its load is listed under
@@ -585,9 +633,9 @@ final class Model: ObservableObject {
     private var appNames: [Int32: (start: UInt64, name: String)] = [:]
     private var running = false
     var hist: [Int: [Hist]] = [:]   // per session pid, the last 60 readings
-    private func origin(_ p: Proc) -> (sid: String?, cpid: Int32?, title: String?, readable: Bool) {
-        if let o = origins[p.pid], o.start == p.start { return (o.sid, o.cpid, o.title, o.readable) }
-        let o = claudeOrigin(p.pid); origins[p.pid] = (p.start, o.sid, o.cpid, o.title, o.vars > 0); return (o.sid, o.cpid, o.title, o.vars > 0)
+    private func origin(_ p: Proc) -> Origin {
+        if let o = origins[p.pid], o.start == p.start { return o.origin }
+        let o = claudeOrigin(p.pid); origins[p.pid] = (p.start, o); return o
     }
     /**
      * Who started a tree whose top hides its environment. The system does not hand out the environment of its own
@@ -609,6 +657,8 @@ final class Model: ObservableObject {
     }
     private func nameOf(_ p: Proc) -> String {
         if let o = appNames[p.pid], o.start == p.start { return o.name }
+        // A Claude Code built-in (its grep runs as the claude binary) is named for what it is, not for the binary.
+        if let tool = origin(p).tool { let n = "\(tool) (Claude Code 내장)"; appNames[p.pid] = (p.start, n); return n }
         var n = appName(p.pid, p.name)
         if PLAIN_NAMES.contains(n) || n.lowercased().hasPrefix("python"), let t = origin(p).title, !t.isEmpty { n = t }
         appNames[p.pid] = (p.start, n); return n
@@ -650,6 +700,8 @@ final class Model: ObservableObject {
             let own = origin(r.top)
             var sid = own.sid, cpid = own.cpid
             if sid == nil && cpid == nil && !own.readable, let o = inheritedOrigin(r.top, kids, all) { sid = o.sid; cpid = o.cpid }
+            // A system binary hides its environment, but a path in its arguments can name the session (`tail -f` on its log).
+            if sid == nil && cpid == nil && !own.readable, let a = own.argSid { sid = a }
             var live: Int? = sid.flatMap { bySid[$0] }
             if live == nil, let cp = cpid, roots.contains(cp), let root = all[cp], root.start <= r.top.start { live = Int(cp) }
             // No marker anywhere, the top hides its environment, and it works in the folder of exactly one live session: that session's.
@@ -702,10 +754,15 @@ final class Model: ObservableObject {
      * agent's own state: a session whose programs are busy is working even while the agent sits at its prompt.
      */
     func phase(_ s: Session) -> Phase {
-        if s.state == "waiting" { return .needsUser }
+        if needsUser(s) { return .needsUser }
         if s.state == "busy" || s.state == "shell" || s.subagents > 0 { return .active }
         guard let u = usage[s.pid] else { return .idle }
         return u.work.values.contains { $0.cpu >= 0.02 || $0.gpu >= 0.05 } ? .active : .idle
+    }
+    /** A main session's phase counting the sessions it started: resting itself while one of them works is working. */
+    func mainPhase(_ s: Session, subs: [Session]) -> Phase {
+        let p = phase(s)
+        return p == .idle && subs.contains(where: { phase($0) != .idle }) ? .active : p
     }
     /** The programs a session is running that are doing something, heaviest first. */
     func working(_ s: Session, max n: Int = 2) -> [(name: String, w: Work)] {
@@ -767,7 +824,9 @@ final class Model: ObservableObject {
         return Array(out.sorted { $0.share > $1.share }.prefix(n))
     }
     var wantDetail = false          // a session page or the dashboard is showing: ask the CLI for each session's work as well
-    @Published var detailOff = false // this CLI has no --detail
+    @Published var detailOff = false // this CLI has no --detail, or it failed three times in a row: tried again after a pause
+    private var detailFails = 0       // detail calls that failed in a row
+    private var detailRetryAt = 0.0   // when a detail call that was turned off is tried once more
     private let machine = Machine()
     var onUpdate: (() -> Void)?
     // One reading is an instant. A statusline refresh under an idle session lives a fraction of a second, so it was in one poll and
@@ -785,10 +844,13 @@ final class Model: ObservableObject {
     func memOf(_ s: Session) -> Double { if let u = usage[s.pid], u.tree.n > 0 { return u.tree.mem + u.detached.mem }; return middle { $0.mem[s.pid] } ?? (s.rssMb ?? 0) }
     func share(_ agent: String?) -> Double { (snap?.sessions ?? []).filter { agent == nil || $0.agent == agent }.reduce(0) { $0 + cpuOf($1) } }
     func mem(_ agent: String?) -> Double { (snap?.sessions ?? []).filter { agent == nil || $0.agent == agent }.reduce(0) { $0 + memOf($1) } }
-    func refresh() {
+    /** One poll of the CLI. plain: without --detail, for the retry right after a detail call failed. */
+    func refresh(plain: Bool = false) {
         if running { return }  // the previous child has not returned: never stack a second one on it
         running = true
-        let p = Process(); p.executableURL = URL(fileURLWithPath: NODE); let detailed = wantDetail && !detailOff
+        // Detail was turned off after failures: try it once more after the pause. One more failure turns it off again.
+        if detailOff && detailRetryAt > 0 && Date().timeIntervalSince1970 >= detailRetryAt { detailOff = false; detailFails = 2 }
+        let p = Process(); p.executableURL = URL(fileURLWithPath: NODE); let detailed = wantDetail && !detailOff && !plain
         p.arguments = [CLI, "bar", "--json"] + (detailed ? ["--detail"] : [])
         let out = Pipe(); p.standardOutput = out; p.standardError = FileHandle.nullDevice
         DispatchQueue.global(qos: .utility).async {
@@ -805,7 +867,14 @@ final class Model: ObservableObject {
                 self.sysCpu = self.machine.cpu() ?? self.sysCpu
                 self.sysMemMb = self.machine.memUsedMb() ?? self.sysMemMb
                 if let g = self.machine.gpu() { self.gpu = g.load; self.gpuMemMb = g.memMb }
-                if snap == nil && detailed { self.detailOff = true; self.refresh(); return }  // an older CLI refuses the flag: carry on without it
+                // A detail call failed (an older CLI refuses the flag, or it ran out of time): poll again without it now, and stop
+                // asking for it after three failures in a row, until a retry five minutes later.
+                if snap == nil && detailed {
+                    self.detailFails += 1
+                    if self.detailFails >= 3 { self.detailOff = true; self.detailRetryAt = Date().timeIntervalSince1970 + 300 }
+                    self.refresh(plain: true); return
+                }
+                if snap != nil && detailed { self.detailFails = 0 }
                 if let s = snap {
                     let cpu = Dictionary(s.sessions.map { ($0.pid, Model.raw($0)) }, uniquingKeysWith: { a, _ in a })
                     let mem = Dictionary(s.sessions.map { ($0.pid, $0.rssMb ?? 0) }, uniquingKeysWith: { a, _ in a })
@@ -826,8 +895,9 @@ final class Model: ObservableObject {
                 for r in live where ups[r.pid] == nil {
                     if self.bornOf[r.pid] == nil { let o = claudeOrigin(Int32(r.pid)); self.bornOf[r.pid] = (o.sid, o.cpid) }
                     guard let from = self.bornOf[r.pid] else { continue }
-                    if let cp = from.cpid, Int(cp) != r.pid, roots.contains(Int(cp)) { ups[r.pid] = Int(cp) }
-                    else if let sid = from.sid, sid != r.sessionId, let up = live.first(where: { $0.sessionId == sid }) { ups[r.pid] = up.pid }
+                    // The session id names the starter for certain. A pid can have been reused, so it counts only for a process older than this one.
+                    if let sid = from.sid, sid != r.sessionId, let up = live.first(where: { $0.sessionId == sid }) { ups[r.pid] = up.pid }
+                    else if let cp = from.cpid, Int(cp) != r.pid, roots.contains(Int(cp)), let a = procStart(cp), let b = procStart(Int32(r.pid)), a <= b { ups[r.pid] = Int(cp) }
                 }
                 self.bornOf = self.bornOf.filter { roots.contains($0.key) }
                 self.parentSession = ups
@@ -1048,6 +1118,30 @@ func runner(_ sp: Sp, frame: Int, idle: Bool) -> NSImage {
     // reasonable time" (#22). A function body is checked statement by statement.
     let img = NSImage(size: size, flipped: false) { _ in drawRunner(sp, frame: frame, idle: idle); return true }
     img.isTemplate = true
+    return img
+}
+var RUNNER_FRAMES: [String: [NSImage]] = [:]   // species id: its running poses, drawn once
+/**
+ * A species' running poses as finished bitmaps at twice the point size. The menu bar shows a new pose up to 60 times a
+ * second; drawing the vector paths again for each one cost the app and the menu bar's server CPU for nothing.
+ */
+func runnerFrames(_ sp: Sp) -> [NSImage] {
+    if let f = RUNNER_FRAMES[sp.id] { return f }
+    let f = (0..<GAL.count).map { runnerBitmap(sp, frame: $0) }
+    RUNNER_FRAMES[sp.id] = f
+    return f
+}
+func runnerBitmap(_ sp: Sp, frame: Int) -> NSImage {
+    let size = NSSize(width: 31 * RUNNER_SCALE, height: 21.4 * RUNNER_SCALE)
+    let w = Int((size.width * 2).rounded(.up)), h = Int((size.height * 2).rounded(.up))
+    guard let rep = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: w, pixelsHigh: h, bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
+                                     colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0), let ctx = NSGraphicsContext(bitmapImageRep: rep) else { return runner(sp, frame: frame, idle: false) }
+    NSGraphicsContext.saveGraphicsState(); NSGraphicsContext.current = ctx
+    ctx.cgContext.scaleBy(x: CGFloat(w) / size.width, y: CGFloat(h) / size.height)   // draw in points on a pixel grid twice as fine
+    drawRunner(sp, frame: frame, idle: false)
+    ctx.flushGraphics(); NSGraphicsContext.restoreGraphicsState()
+    rep.size = size
+    let img = NSImage(size: size); img.addRepresentation(rep); img.isTemplate = true
     return img
 }
 
@@ -1676,16 +1770,17 @@ func agoText(_ at: Double?, now: Double) -> String {
 }
 func toolName(_ t: String) -> String { t.hasPrefix("mcp__") ? (t.components(separatedBy: "__").last ?? t) : t }
 func stateColor(_ s: Session) -> Color {
+    if needsUser(s) { return Color(red: 0.98, green: 0.70, blue: 0.10) }
     switch s.state { case "busy", "shell": return Color(red: 0.05, green: 0.64, blue: 0.05); case "idle": return Color(white: 0.55); case "waiting": return Color(red: 0.98, green: 0.70, blue: 0.10); case nil: return Color(white: 0.4); default: return .yellow }
 }
 func activity(_ s: Session, now: Double) -> String {
     var parts: [String] = []
     if let m = s.modelName { parts.append(s.effort.map { "\(m) \($0)" } ?? m) } else if let e = s.effort { parts.append("effort \(e)") }
-    switch s.state {
+    switch needsUser(s) ? "waiting" : s.state {
     case "busy": parts.append(s.tools.isEmpty ? "작업 중" : (s.tools.count > 1 ? "\(s.tools[0]) 외 \(s.tools.count - 1)개 실행 중" : "\(s.tools[0]) 실행 중"))
     case "idle": parts.append("입력 대기")
     case "shell": parts.append("셸 명령 실행 중")
-    case "waiting": parts.append("확인 대기")
+    case "waiting": parts.append(waitingLabel(s).map { "확인 대기(\($0))" } ?? "확인 대기")
     case nil: parts.append("상태 모름")
     default: parts.append(s.state ?? "")
     }
@@ -1704,29 +1799,6 @@ struct Bar: View {
                 Capsule().fill(tint).frame(width: max(3, g.size.width * CGFloat(min(1, max(0, value)))))
             }
         }.frame(height: 5)
-    }
-}
-/** History the way RunCat draws it: filled areas growing from the right. Grey is the whole machine, the colours are the agents. */
-struct LoadChart: View {
-    let sys: [Double], claude: [Double], codex: [Double]
-    func area(_ v: [Double], _ size: CGSize) -> Path {
-        Path { p in
-            guard !v.isEmpty else { return }
-            let step = size.width / 59, x0 = size.width - CGFloat(v.count - 1) * step
-            p.move(to: CGPoint(x: x0, y: size.height))
-            for (i, y) in v.enumerated() { p.addLine(to: CGPoint(x: x0 + CGFloat(i) * step, y: size.height * (1 - CGFloat(min(1, max(0, y)))))) }
-            p.addLine(to: CGPoint(x: size.width, y: size.height)); p.closeSubpath()
-        }
-    }
-    var body: some View {
-        GeometryReader { g in
-            ZStack {
-                Color.primary.opacity(0.07)
-                area(sys, g.size).fill(Color.primary.opacity(0.26))
-                area(zip(claude, codex).map { $0 + $1 }, g.size).fill(CODEX)
-                area(claude, g.size).fill(CLAUDE)
-            }
-        }.frame(height: 32).clipShape(RoundedRectangle(cornerRadius: 3))
     }
 }
 struct Block<Content: View>: View {
@@ -1832,14 +1904,62 @@ struct Pressable<Content: View>: View {
             .contentShape(Rectangle()).onTapGesture(perform: action).onHover { over = $0 }.animation(.easeOut(duration: 0.10), value: over).linkPointer()
     }
 }
-/** A dot that keeps sending out a ring: something is running right now. */
+/** Set by a capture: ImageRenderer cannot draw AppKit views, so a view that holds one draws a still stand-in instead. */
+struct StillRenderKey: EnvironmentKey { static let defaultValue = false }
+extension EnvironmentValues { var stillRender: Bool { get { self[StillRenderKey.self] } set { self[StillRenderKey.self] = newValue } } }
+/**
+ * A ring that grows and fades, over and over, drawn by Core Animation. A SwiftUI animation that repeats forever redrew the
+ * whole window on every frame, even after the window was closed, which kept a third of a core busy; a layer animation is
+ * run by the render server and stops costing anything when its window is gone.
+ */
+final class PulseRingView: NSView {
+    let ring = CAShapeLayer()
+    static let key = "pulse"
+    override init(frame: NSRect) {
+        super.init(frame: frame)
+        wantsLayer = true; layer?.masksToBounds = false
+        ring.fillColor = nil; ring.lineWidth = 2
+        ring.path = CGPath(ellipseIn: CGRect(x: 0, y: 0, width: 7, height: 7), transform: nil)
+        ring.bounds = CGRect(x: 0, y: 0, width: 7, height: 7)
+        layer?.addSublayer(ring)
+    }
+    required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
+    func setColor(_ c: NSColor) { ring.strokeColor = c.withAlphaComponent(c.alphaComponent * 0.55).cgColor }
+    /** A layer that leaves its window loses its animations, so they are put back whenever it is shown or laid out again. */
+    func pulse() {
+        guard ring.animation(forKey: PulseRingView.key) == nil else { return }
+        let scale = CABasicAnimation(keyPath: "transform.scale"); scale.fromValue = 1; scale.toValue = 2.4
+        let fade = CABasicAnimation(keyPath: "opacity"); fade.fromValue = 1; fade.toValue = 0
+        let g = CAAnimationGroup(); g.animations = [scale, fade]; g.duration = 1.3
+        g.timingFunction = CAMediaTimingFunction(name: .easeOut); g.repeatCount = .infinity; g.isRemovedOnCompletion = false
+        ring.add(g, forKey: PulseRingView.key)
+    }
+    override func layout() {
+        super.layout()
+        CATransaction.begin(); CATransaction.setDisableActions(true)
+        ring.position = CGPoint(x: bounds.midX, y: bounds.midY)
+        CATransaction.commit()
+        pulse()
+    }
+    override func viewDidMoveToWindow() { super.viewDidMoveToWindow(); if let w = window { ring.contentsScale = w.backingScaleFactor; pulse() } }
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }   // clicks go to the row under it
+}
+struct PulseRing: NSViewRepresentable {
+    let color: Color
+    func makeNSView(context: Context) -> PulseRingView { let v = PulseRingView(frame: NSRect(x: 0, y: 0, width: 18, height: 18)); v.setColor(NSColor(color)); return v }
+    func updateNSView(_ v: PulseRingView, context: Context) { v.setColor(NSColor(color)) }
+}
+/** A dot that keeps sending out a ring: something is running right now. A capture gets a still ring. */
 struct LiveDot: View {
     let color: Color
-    @State private var on = false
+    @Environment(\.stillRender) private var still
     var body: some View {
-        Circle().fill(color).frame(width: 7, height: 7).overlay(Circle().stroke(color.opacity(0.55), lineWidth: 2).scaleEffect(on ? 2.4 : 1).opacity(on ? 0 : 1))
-            .frame(width: 12, height: 12)
-            .onAppear { withAnimation(.easeOut(duration: 1.3).repeatForever(autoreverses: false)) { on = true } }
+        let dot = Circle().fill(color).frame(width: 7, height: 7)
+        ZStack {
+            if still { Circle().stroke(color.opacity(0.35), lineWidth: 2).frame(width: 11, height: 11) }
+            else { PulseRing(color: color).frame(width: 18, height: 18).allowsHitTesting(false) }
+            dot
+        }.frame(width: 12, height: 12)
     }
 }
 // Controls drawn here, not AppKit's: they match the panel and they show up in a rendered capture.
@@ -2359,7 +2479,7 @@ struct SessionView: View {
             if let s = s {
                 FitScroll(limit: limit - 70, still: still) {
                     VStack(alignment: .leading, spacing: 6) {
-                        HStack(spacing: 7) { Badge(agent: s.agent); Text(s.label).font(.system(size: 15, weight: .semibold)).lineLimit(1).truncationMode(.middle) }
+                        HStack(alignment: .firstTextBaseline, spacing: 7) { Badge(agent: s.agent); Text(s.label).font(.system(size: 15, weight: .semibold)).lineLimit(2).truncationMode(.tail).multilineTextAlignment(.leading).fixedSize(horizontal: false, vertical: true) }
                         if let c = s.cwd { Text(c).font(.system(size: 10.5, design: .monospaced)).foregroundColor(.secondary).lineLimit(1).truncationMode(.head).textSelection(.enabled) }
                         HStack(spacing: 6) { Circle().fill(stateColor(s)).frame(width: 7, height: 7); Text(activity(s, now: now)).font(.system(size: 12)) }
                         Divider().padding(.vertical, 2)
@@ -2420,33 +2540,13 @@ func toolSymbol(_ t: String) -> String {
     }
 }
 func stateMark(_ s: Session) -> (symbol: String, label: String) {
+    if needsUser(s) { return ("hand.raised.fill", "확인 대기") }
     switch s.state {
     case "busy": return ("bolt.fill", "작업 중")
     case "idle": return ("pause.circle", "입력 대기")
     case "shell": return ("terminal.fill", "셸 실행")
     case "waiting": return ("hand.raised.fill", "확인 대기")
     default: return ("questionmark.circle", s.state ?? "상태 모름")
-    }
-}
-/** A trend line: 2 pt line over a faint wash, and a ringed dot on the newest value. Several series share one scale through `top`. */
-struct Spark: View {
-    let values: [Double]; let color: Color; let surface: Color
-    var top: Double? = nil; var slots = 60; var dot = true
-    var body: some View {
-        GeometryReader { g in
-            let hi = max(top ?? 0, values.max() ?? 0, 0.000001)
-            let step = (g.size.width - 12) / CGFloat(max(1, slots - 1))
-            let pts: [CGPoint] = values.enumerated().map { i, v in
-                CGPoint(x: g.size.width - 6 - CGFloat(values.count - 1 - i) * step, y: 5 + (g.size.height - 10) * (1 - CGFloat(min(1, max(0, v / hi)))))
-            }
-            ZStack {
-                if pts.count > 1 {
-                    Path { p in p.move(to: CGPoint(x: pts[0].x, y: g.size.height)); for q in pts { p.addLine(to: q) }; p.addLine(to: CGPoint(x: pts[pts.count - 1].x, y: g.size.height)); p.closeSubpath() }.fill(color.opacity(0.10))
-                    Path { p in p.move(to: pts[0]); for q in pts.dropFirst() { p.addLine(to: q) } }.stroke(color, style: StrokeStyle(lineWidth: 2, lineCap: .round, lineJoin: .round))
-                }
-                if dot, let last = pts.last { Circle().fill(color).frame(width: 8, height: 8).overlay(Circle().stroke(surface, lineWidth: 2).frame(width: 10, height: 10)).position(last) }
-            }
-        }
     }
 }
 /**
@@ -2516,17 +2616,6 @@ struct Meter: View {
 func severity(_ pct: Double, _ base: Color, _ pal: Pal, warnAt: Double = 70, critAt: Double = 90) -> (color: Color, symbol: String?) {
     pct >= critAt ? (pal.critical, "exclamationmark.octagon.fill") : pct >= warnAt ? (pal.warning, "exclamationmark.triangle.fill") : (base, nil)
 }
-struct StatTile<Plot: View>: View {
-    let label: String; let value: String; var note = ""; let pal: Pal; @ViewBuilder var plot: Plot
-    var body: some View {
-        VStack(alignment: .leading, spacing: 3) {
-            Text(label).font(.system(size: 11)).foregroundColor(pal.text2).lineLimit(1)
-            Text(value).font(.system(size: 22, weight: .semibold)).foregroundColor(pal.text).lineLimit(1).minimumScaleFactor(0.7)
-            plot.frame(height: 34)
-            Text(note.isEmpty ? " " : note).font(.system(size: 10)).foregroundColor(pal.text2).lineLimit(1)
-        }.padding(12).frame(maxWidth: .infinity, minHeight: 118, alignment: .topLeading).background(RoundedRectangle(cornerRadius: 10).fill(pal.tile))
-    }
-}
 struct ToolIcon: View {
     let c: ToolCall; let tint: Color; let pal: Pal
     var body: some View {
@@ -2567,12 +2656,20 @@ struct SubTile: View {
 }
 /** One session as marks: its state, how full its context is, its load over time and what it has been calling. The words are behind a click. */
 struct SessionTile: View {
-    let s: Session; let cpu: Double; let mem: Double; let gpu: Double; let hist: [Hist]; let now: Double; let selected: Bool; let pal: Pal
-    var parentName: String? = nil
+    let s: Session; let cpu: Double; let mem: Double; let gpu: Double; let now: Double; let selected: Bool; let pal: Pal
     var use: Usage? = nil
     var phase: Phase = .active
     var work: [(name: String, w: Work)] = []
     var subs = 0, subsActive = 0    // sessions this one started, and how many of them are working
+    var hasGpu = true               // false when the machine's GPU could not be read: its figure is "-"
+    /** One line of "what is running now": a white symbol on a filled square, then the words. */
+    func nowLine(_ symbol: String, _ fill: Color, _ text: String) -> some View {
+        HStack(spacing: 6) {
+            Image(systemName: symbol).font(.system(size: 10)).foregroundColor(.white).frame(width: 22, height: 22).background(RoundedRectangle(cornerRadius: 5).fill(fill))
+            Text(text).font(.system(size: 11.5)).foregroundColor(pal.text).lineLimit(1).truncationMode(.tail)
+            Spacer(minLength: 0)
+        }
+    }
     func mini<V: View>(_ label: String, _ value: String, compactions: Int? = nil, @ViewBuilder _ plot: () -> V) -> some View {
         VStack(alignment: .leading, spacing: 3) {
             Text(label).font(.system(size: 10)).foregroundColor(pal.text2)
@@ -2593,11 +2690,20 @@ struct SessionTile: View {
         let edge = pal.state(phase)
         // A session whose agent sits at its prompt while its programs work is working: say so, not "waiting for input".
         let byLoad = phase == .active && s.state != "busy" && s.state != "shell" && s.subagents == 0
+        // Why it waits for the user, when it says: that line comes first and leaves room for one more.
+        let reason = needsUser(s) ? waitingLabel(s) : nil
+        let waitRow = reason != nil
+        let showSubs = subs > 0 && pending == nil && !waitRow
+        let showAgents = s.subagents > 0 && pending == nil && subs == 0 && !waitRow
+        let programs = waitRow ? (pending == nil ? 1 : 0) : (pending == nil && subs == 0 && s.subagents == 0 ? 2 : 1)
+        let quiet = pending == nil && work.isEmpty && subs == 0 && s.subagents == 0 && !waitRow
+        let cpuText = s.cpu == nil && use == nil ? "-" : pct1(cpu)
+        let memShown = s.cpu == nil && use == nil ? "-" : memText(mem)
         VStack(alignment: .leading, spacing: 10) {
-            HStack(spacing: 7) {
+            HStack(alignment: .firstTextBaseline, spacing: 7) {
                 Text(s.agent == "codex" ? "Codex" : "Claude").font(.system(size: 9.5, weight: .bold)).foregroundColor(.white).padding(.horizontal, 6).padding(.vertical, 2).background(Capsule().fill(tint)).fixedSize()
-                if let up = parentName { Image(systemName: "arrow.turn.down.right").font(.system(size: 10.5, weight: .semibold)).foregroundColor(pal.text2).help("\(up) 세션이 띄운 세션") }
-                Text(s.label).font(.system(size: 13.5, weight: .semibold)).foregroundColor(pal.text).lineLimit(1).truncationMode(.middle).help(s.fullName)
+                // A title is a prompt now: two lines, cut at the end. Two lines' room is always kept so every tile is the same height.
+                Text(s.label).font(.system(size: 13.5, weight: .semibold)).foregroundColor(pal.text).lineLimit(2, reservesSpace: true).truncationMode(.tail).multilineTextAlignment(.leading).help(s.fullName)
                 Spacer(minLength: 6)
             }
             HStack(spacing: 5) {
@@ -2616,12 +2722,14 @@ struct SessionTile: View {
                     }
                 } else { mini("컨텍스트", s.context.map { tokText($0.tokens) } ?? "-", compactions: s.compactions) { Color.clear } }
                 // Each bar is this session's share of the whole machine, the same scale on every tile. The session's own trend is in its detail.
-                mini("CPU", s.cpu == nil ? "-" : pct1(cpu)) { Meter(value: cpu / 100, fill: tint).frame(maxHeight: .infinity, alignment: .center).help("막대는 기기 전체 CPU에서 이 세션이 쓰는 몫입니다") }
-                mini("메모리", s.rssMb == nil ? "-" : memText(mem)) { Meter(value: mem / RAM_MB, fill: tint).frame(maxHeight: .infinity, alignment: .center).help("막대는 기기 메모리 \(Int((RAM_MB / 1024).rounded())) GB에서 이 세션이 쓰는 몫입니다") }
-                mini("GPU", pct1(gpu * 100)) { Meter(value: gpu, fill: tint).frame(maxHeight: .infinity, alignment: .center).help("막대는 GPU 시간에서 이 세션이 쓰는 몫입니다") }
+                mini("CPU", cpuText) { Meter(value: cpu / 100, fill: tint).frame(maxHeight: .infinity, alignment: .center).help("막대는 기기 전체 CPU에서 이 세션이 쓰는 몫입니다") }
+                mini("메모리", memShown) { Meter(value: mem / RAM_MB, fill: tint).frame(maxHeight: .infinity, alignment: .center).help("막대는 기기 메모리 \(Int((RAM_MB / 1024).rounded())) GB에서 이 세션이 쓰는 몫입니다") }
+                mini("GPU", hasGpu ? pct1(gpu * 100) : "-") { Meter(value: hasGpu ? gpu : 0, fill: tint).frame(maxHeight: .infinity, alignment: .center).help("막대는 GPU 시간에서 이 세션이 쓰는 몫입니다") }
             }
-            // What is running now: the tool call in flight and the heaviest programs. A resting session shows its last calls instead.
+            // What is running now: why it waits for the user, the tool call in flight, its subagents and the heaviest programs.
+            // A resting session shows its last calls instead.
             VStack(alignment: .leading, spacing: 4) {
+                if let r = reason { nowLine("hand.raised.fill", pal.warning, r) }
                 if let p = pending {
                     HStack(spacing: 6) {
                         ToolIcon(c: p, tint: tint, pal: pal)
@@ -2629,7 +2737,7 @@ struct SessionTile: View {
                         Spacer(minLength: 0)
                     }
                 }
-                if subs > 0 && pending == nil {
+                if showSubs {
                     HStack(spacing: 6) {
                         Image(systemName: "arrow.turn.down.right").font(.system(size: 10, weight: .bold)).foregroundColor(.white).frame(width: 22, height: 22).background(RoundedRectangle(cornerRadius: 5).fill(subsActive > 0 ? tint : pal.well))
                         Text("띄운 세션 \(subs)개").font(.system(size: 11.5, weight: .medium)).foregroundColor(pal.text)
@@ -2637,7 +2745,8 @@ struct SessionTile: View {
                         Text("작업 중 \(subsActive)").font(.system(size: 11.5, weight: .medium)).monospacedDigit().foregroundColor(pal.text)
                     }
                 }
-                ForEach(Array(work.prefix(pending == nil && subs == 0 ? 2 : 1).enumerated()), id: \.offset) { _, it in
+                if showAgents { nowLine("person.2.fill", tint, "서브에이전트 \(s.subagents)개 실행 중") }
+                ForEach(Array(work.prefix(programs).enumerated()), id: \.offset) { _, it in
                     HStack(spacing: 6) {
                         Image(systemName: "gearshape.2.fill").font(.system(size: 10)).foregroundColor(.white).frame(width: 22, height: 22).background(RoundedRectangle(cornerRadius: 5).fill(tint))
                         Text(it.name).font(.system(size: 11.5, weight: .medium)).foregroundColor(pal.text).lineLimit(2).multilineTextAlignment(.leading).fixedSize(horizontal: false, vertical: true)
@@ -2647,13 +2756,9 @@ struct SessionTile: View {
                         if it.w.mem >= 512 { IconStat(symbol: "memorychip", value: memText(it.w.mem), tip: "이 프로그램의 메모리", pal: pal) }
                     }
                 }
-                if pending == nil && work.isEmpty && subs == 0 && phase == .active && s.state == "busy" {
-                    HStack(spacing: 6) {
-                        Image(systemName: "ellipsis.bubble.fill").font(.system(size: 10)).foregroundColor(.white).frame(width: 22, height: 22).background(RoundedRectangle(cornerRadius: 5).fill(tint))
-                        Text("응답을 쓰는 중").font(.system(size: 11.5)).foregroundColor(pal.text)
-                        Spacer(minLength: 0)
-                    }
-                } else if pending == nil && work.isEmpty && subs == 0 {
+                if quiet && phase == .active && s.state == "busy" {
+                    nowLine("ellipsis.bubble.fill", tint, "응답을 쓰는 중")
+                } else if quiet {
                     HStack(spacing: 4) {
                         if calls.isEmpty { Text(s.detail == nil ? " " : "최근 도구 호출 없음").font(.system(size: 10.5)).foregroundColor(pal.text2).frame(height: 22) }
                         ForEach(Array(calls.enumerated()), id: \.offset) { _, c in ToolIcon(c: c, tint: tint, pal: pal) }
@@ -2693,7 +2798,10 @@ enum DashSize: String, CaseIterable { case mini, medium, large
  */
 let TITLE_BAR: CGFloat = 28
 /** What the title bar controls show: the layout the window is in, and whether it floats over other windows. */
-final class DashUI: ObservableObject { @Published var size: DashSize = .large; @Published var pinned = false }
+final class DashUI: ObservableObject {
+    @Published var size: DashSize = .large; @Published var pinned = false
+    @Published var escapeTick = 0   // counts Esc presses in the dashboard window: the view closes what is open
+}
 /** The three size buttons and the pin, in the title bar next to the traffic lights. Drawn like `Segments`, small enough for the standard title bar. */
 struct DashControls: View {
     @ObservedObject var ui: DashUI
@@ -2718,6 +2826,7 @@ struct DashControls: View {
 /** Every session on one screen, in a window of its own, in three sizes: wide shows tiles, what is running and the trends, middle the tiles, narrow only the session list. */
 struct DashboardView: View {
     @ObservedObject var model: Model
+    @ObservedObject var ui: DashUI
     var still = false
     var stillWidth: CGFloat = 1480
     var lit: Int? = nil     // draw this session's tile as if the pointer were on it, for a capture
@@ -2731,7 +2840,7 @@ struct DashboardView: View {
     @State private var cleanNote = ""
     @Environment(\.colorScheme) private var scheme
     private var showDetail: Bool { still ? (forcedDetail ?? false) : detail }
-    init(model: Model, still: Bool = false, preselect: Int? = nil, width: CGFloat = 1480, lit: Int? = nil, cleaning: Bool = false, detail: Bool? = nil) { self.model = model; self.still = still; self.stillWidth = width; self.lit = lit; self.forcedDetail = detail; if cleaning { let ids = model.leftoverItems.map { $0.id }.filter { !model.leftoverShared.contains($0) }; let busy = model.leftoverBusy(ids); _cleaning = State(initialValue: true); _busyLeft = State(initialValue: busy); _picked = State(initialValue: Set(ids.filter { !busy.contains($0) })) }; _selected = State(initialValue: preselect) }
+    init(model: Model, ui: DashUI = DashUI(), still: Bool = false, preselect: Int? = nil, width: CGFloat = 1480, lit: Int? = nil, cleaning: Bool = false, detail: Bool? = nil) { self.model = model; self.ui = ui; self.still = still; self.stillWidth = width; self.lit = lit; self.forcedDetail = detail; if cleaning { let ids = model.leftoverItems.map { $0.id }.filter { !model.leftoverShared.contains($0) }; let busy = model.leftoverBusy(ids); _cleaning = State(initialValue: true); _busyLeft = State(initialValue: busy); _picked = State(initialValue: Set(ids.filter { !busy.contains($0) })) }; _selected = State(initialValue: preselect) }
     func key(_ c: Color, _ t: String, _ pal: Pal) -> some View { HStack(spacing: 3) { Circle().fill(c).frame(width: 6, height: 6); Text(t).font(.system(size: 10)).foregroundColor(pal.text2).lineLimit(1) } }
     func chip(_ symbol: String, _ color: Color, _ text: String, _ pal: Pal) -> some View {
         HStack(spacing: 4) { Image(systemName: symbol).font(.system(size: 10)).foregroundColor(color).frame(width: 13); Text(text).font(.system(size: 11, weight: .medium)).foregroundColor(pal.text) }.lineLimit(1).fixedSize()
@@ -2770,12 +2879,18 @@ struct DashboardView: View {
         parts.append(Part(id: "그 밖", value: max(0, g - cl - cx - left), color: pal.neutral))
         return (g, parts)
     }
-    /** The thin bar split by owner, the rest in the well colour: the detail tiles draw it 8 points high, the band 6. */
-    func splitBar(_ parts: [Part], scale: Double, height: CGFloat, _ pal: Pal) -> some View {
-        let full = max(scale, parts.reduce(0) { $0 + $1.value }, 0.000001)
+    /**
+     * The thin bar split by owner, the rest in the well colour: the detail tiles draw it 8 points high, the band 6.
+     * fill: what is really in use, when the parts can add up to more (memory: each program's footprint counts its compressed
+     * and swapped pages). The bar is then as long as the real use and only its colours follow the parts' shares.
+     */
+    func splitBar(_ parts: [Part], scale: Double, height: CGFloat, fill: Double? = nil, _ pal: Pal) -> some View {
+        let sum = parts.reduce(0) { $0 + $1.value }
+        let k = fill.map { f in f > 0 && sum > f ? f / sum : 1 } ?? 1
+        let full = max(scale, sum * k, 0.000001)
         return GeometryReader { g in
             HStack(spacing: 2) {
-                ForEach(parts) { p in if p.value > 0 { Rectangle().fill(p.color).frame(width: max(3, (g.size.width - 2 * CGFloat(parts.count)) * CGFloat(p.value / full))) } }
+                ForEach(parts) { p in if p.value > 0 { Rectangle().fill(p.color).frame(width: max(3, (g.size.width - 2 * CGFloat(parts.count)) * CGFloat(p.value * k / full))) } }
                 Rectangle().fill(pal.well).frame(maxWidth: .infinity)
             }.clipShape(Capsule())
         }.frame(height: height)
@@ -2790,14 +2905,15 @@ struct DashboardView: View {
                        pid: s?.pid, program: s == nil || l.note.isEmpty ? nil : l.note, doing: s.flatMap { doingNow($0) },
                        origin: s != nil ? nil : l.agent == "left" ? "끝난 세션이 남긴 것" : "세션과 무관한 프로그램", originSymbol: l.agent == "left" ? "moon.zzz.fill" : "macwindow")
         }
-        return machineTile(title: "GPU", total: pct1(sp.total), sub: "기기 전체", parts: sp.parts, scale: 100, fmt: { pct1($0) }, top: top, series: [],
+        return machineTile(title: "GPU", total: pct1(sp.total), sub: "기기 전체", parts: sp.parts, scale: 100, fmt: { pct1($0) }, top: top,
                            tip: "전체 값은 GPU 장치의 사용률이고 이름별 값은 각 프로그램이 GPU를 쓴 시간의 비율입니다. 재는 방식이 달라 합이 조금 어긋날 수 있습니다", pal: pal)
     }
     struct Counts { var active = 0, mains = 0, user = 0, idle = 0, subs = 0 }
     /** How many main sessions work, wait for the user or rest, and how many sessions they started. Every place that says it reads this one count. */
     func counts(_ snap: Snapshot) -> Counts {
         let mainOnes = snap.sessions.filter { model.parentSession[$0.pid] == nil }
-        let phases = mainOnes.map { model.phase($0) }
+        // A main session counts as working while a session it started works: the list on the right says the same.
+        let phases = mainOnes.map { s in model.mainPhase(s, subs: snap.sessions.filter { model.parentSession[$0.pid] == s.pid }) }
         return Counts(active: phases.filter { $0 == .active }.count, mains: mainOnes.count, user: phases.filter { $0 == .needsUser }.count, idle: phases.filter { $0 == .idle }.count, subs: snap.sessions.count - mainOnes.count)
     }
     /** One tile of the band: 58 pt high on the same plate as every tile. `grow` lets it take the width the others leave. */
@@ -2824,15 +2940,17 @@ struct DashboardView: View {
         }
     }
     /** CPU, memory or GPU as a figure and the split bar; the line each part says is in the tooltip. */
-    func resourceTile(_ title: String, _ value: String, _ parts: [Part], scale: Double, fmt: (Double) -> String, fixed: Bool, _ pal: Pal) -> some View {
-        let tip = (["누르면 나눠 쓰는 몫과 많이 쓰는 곳을 펼칩니다"] + parts.map { "\($0.id) \(fmt($0.value))" }).joined(separator: "\n")
+    func resourceTile(_ title: String, _ value: String, _ parts: [Part], scale: Double, fmt: (Double) -> String, fixed: Bool, fill: Double? = nil, _ pal: Pal) -> some View {
+        let sum = parts.reduce(0) { $0 + $1.value }
+        let over = fill.map { $0 > 0 && sum > $0 * 1.02 } ?? false
+        let tip = (["누르면 나눠 쓰는 몫과 많이 쓰는 곳을 펼칩니다"] + parts.map { "\($0.id) \(fmt($0.value))" } + (over ? ["점유량 합계 \(fmt(sum)), 압축과 스왑 포함"] : [])).joined(separator: "\n")
         return bandTile(pal, width: fixed ? 118 : nil, grow: !fixed) {
             HStack(spacing: 4) {
                 Text(title).font(.system(size: 10.5)).foregroundColor(pal.text2).fixedSize()
                 Spacer(minLength: 4)
                 Text(value).font(.system(size: 13, weight: .semibold)).monospacedDigit().foregroundColor(pal.text).fixedSize()
             }
-            splitBar(parts, scale: scale, height: 6, pal).padding(.top, 3)
+            splitBar(parts, scale: scale, height: 6, fill: fill, pal).padding(.top, 3)
         }.help(tip)
     }
     /** The three machine tiles are one button: pressing any of them opens or closes the detail above the sessions. */
@@ -2841,7 +2959,7 @@ struct DashboardView: View {
         return Pressable(radius: 10, action: { detail.toggle() }) {
             HStack(spacing: 6) {
                 resourceTile("CPU", pct1(cpu.total), cpu.parts, scale: 100, fmt: { pct1($0) }, fixed: fixed, pal)
-                resourceTile("메모리", memText(mem.total), mem.parts, scale: RAM_MB, fmt: { memText($0) }, fixed: fixed, pal)
+                resourceTile("메모리", memText(mem.total), mem.parts, scale: RAM_MB, fmt: { memText($0) }, fixed: fixed, fill: mem.total, pal)
                 if model.gpu != nil { resourceTile("GPU", pct1(gpu.total), gpu.parts, scale: 100, fmt: { pct1($0) }, fixed: fixed, pal) }
                 Image(systemName: showDetail ? "chevron.up" : "chevron.down").font(.system(size: 9)).foregroundColor(pal.text2).frame(width: 12)
             }
@@ -2932,7 +3050,7 @@ struct DashboardView: View {
     func inspector(_ s: Session, _ snap: Snapshot, _ pal: Pal) -> some View {
         let body = VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 7) {
-                Text(s.label).font(.system(size: 15, weight: .semibold)).lineLimit(1).truncationMode(.middle)
+                Text(s.label).font(.system(size: 15, weight: .semibold)).lineLimit(2).truncationMode(.tail).multilineTextAlignment(.leading).fixedSize(horizontal: false, vertical: true)
                 Spacer(minLength: 6)
                 Button(action: { jump(to: s) }) { HStack(spacing: 4) { Image(systemName: "arrow.up.forward.app"); Text("세션으로 이동") }.font(.system(size: 11.5, weight: .medium)).padding(.horizontal, 8).padding(.vertical, 4).background(RoundedRectangle(cornerRadius: 6).fill(pal.well)).contentShape(Rectangle()) }
                     .buttonStyle(HoverStyle(radius: 6)).help("이 세션이 열려 있는 터미널 앱을 앞으로 가져옵니다")
@@ -2968,9 +3086,9 @@ struct DashboardView: View {
         var origin: String? = nil     // outside any live session: where it comes from
         var originSymbol = "moon.zzz.fill"
     }
-    /** What a session is doing now, in one line: the tool call in flight, else the request it is on, else that it is waiting. */
+    /** What a session is doing now, in one line: why it waits for the user, else the tool call in flight, else the request it is on, else that it is waiting. */
     func doingNow(_ s: Session) -> String? {
-        if s.state == "waiting" { return "확인을 기다리는 중" }
+        if needsUser(s) { return waitingLabel(s).map { "확인을 기다리는 중: \($0)" } ?? "확인을 기다리는 중" }
         let ask = s.detail?.prompt?.text.split(whereSeparator: \.isNewline).first.map { String($0).trimmingCharacters(in: .whitespaces) }
         if model.phase(s) == .idle { return ask.map { "입력 대기 중, 마지막 요청: \($0)" } ?? "입력 대기 중" }
         if let p = s.detail?.recent?.last(where: { $0.pending == true }) { return p.target.map { "\(p.tool): \($0)" } ?? p.tool }
@@ -2994,9 +3112,14 @@ struct DashboardView: View {
             Text(text).font(.system(size: 10.5)).foregroundColor(pal.text2).lineLimit(2).multilineTextAlignment(.leading).fixedSize(horizontal: false, vertical: true)
         }.padding(.leading, 12)
     }
-    /** One machine resource: the total, a thin bar split by who is using it with its legend, a trend, and the largest users by name. */
-    func machineTile(title: String, total: String, sub: String, parts: [Part], scale: Double, fmt: @escaping (Double) -> String, top: [Top], series: [(v: [Double], c: Color)], tip: String, pal: Pal) -> some View {
+    /**
+     * One machine resource: the total, a thin bar split by who is using it with its legend, and the largest users by name.
+     * fill: what is really in use when the parts can add up to more (see splitBar); a line under the legend then gives their sum.
+     */
+    func machineTile(title: String, total: String, sub: String, parts: [Part], scale: Double, fmt: @escaping (Double) -> String, top: [Top], tip: String, fill: Double? = nil, pal: Pal) -> some View {
         let topMax = max(top.map { $0.value }.max() ?? 0, 0.000001)
+        let sum = parts.reduce(0) { $0 + $1.value }
+        let over = fill.map { $0 > 0 && sum > $0 * 1.02 } ?? false
         // The figure, bar and legend take a fixed narrow column, so every remaining point of width goes to the names of the largest users.
         return HStack(alignment: .top, spacing: 14) {
             VStack(alignment: .leading, spacing: 6) {
@@ -3005,7 +3128,7 @@ struct DashboardView: View {
                     Text(total).font(.system(size: 26, weight: .semibold)).foregroundColor(pal.text).lineLimit(1).fixedSize()
                     Text(sub).font(.system(size: 11)).foregroundColor(pal.text2).lineLimit(1)
                 }
-                splitBar(parts, scale: scale, height: 8, pal)
+                splitBar(parts, scale: scale, height: 8, fill: fill, pal)
                 VStack(alignment: .leading, spacing: 3) {
                     ForEach(parts) { p in
                         HStack(spacing: 5) {
@@ -3015,6 +3138,7 @@ struct DashboardView: View {
                             Text(fmt(p.value)).font(.system(size: 10.5, weight: .medium)).monospacedDigit().foregroundColor(pal.text).fixedSize()
                         }
                     }
+                    if over { Text("점유량 합계 \(fmt(sum)), 압축과 스왑 포함").font(.system(size: 10.5)).foregroundColor(pal.text2).fixedSize(horizontal: false, vertical: true) }
                 }
             }.frame(width: 196, alignment: .topLeading)
             VStack(alignment: .leading, spacing: 3) {
@@ -3045,7 +3169,7 @@ struct DashboardView: View {
         }.padding(12).frame(maxWidth: .infinity, minHeight: 104, alignment: .topLeading).background(RoundedRectangle(cornerRadius: 10).fill(pal.tile)).help(tip)
     }
     func machine(_ snap: Snapshot, _ pal: Pal, width: CGFloat) -> some View {
-        let sm = model.samples, ses = snap.sessions
+        let ses = snap.sessions
         let cpu = cpuSplit(snap, pal), mem = memSplit(snap, pal)
         func tops(_ pick: (AppLoad) -> Double, _ of: (Session) -> Double, _ part: (Work) -> Double, _ show: (Double) -> String) -> [Top] {
             var t = ses.map { s in Top(id: "s\(s.pid)", name: s.label, value: of(s), color: pal.agent(s.agent), pid: s.pid, program: heaviest(s, total: of(s), part, show), doing: doingNow(s)) }
@@ -3054,11 +3178,9 @@ struct DashboardView: View {
             return Array(t.sorted { $0.value > $1.value }.prefix(5))
         }
         let a = machineTile(title: "CPU", total: pct1(cpu.total), sub: "기기 전체", parts: cpu.parts, scale: 100, fmt: { pct1($0) }, top: tops({ $0.cpu * 100 }, { model.cpuOf($0) }, { $0.cpu * 100 }, { pct1($0) }),
-                            series: [(sm.map { $0.sysCpu * 100 }, pal.neutral), (sm.map { ($0.claudeCpu + $0.codexCpu) * 100 }, pal.claude)],
-                            tip: "세션 값에는 세션이 따로 떼어 띄운 프로세스도 들어갑니다. 회색 선은 기기 전체, 색 선은 실행 중인 세션입니다", pal: pal)
+                            tip: "세션 값에는 세션이 따로 떼어 띄운 프로세스도 들어갑니다", pal: pal)
         let b = machineTile(title: "메모리", total: memText(mem.total), sub: "/ \(Int((RAM_MB / 1024).rounded())) GB 사용", parts: mem.parts, scale: RAM_MB, fmt: { memText($0) }, top: tops({ $0.mem }, { model.memOf($0) }, { $0.mem }, { memText($0) }),
-                            series: [(sm.map { $0.sysMem * 100 }, pal.neutral), (sm.map { ($0.claudeMem + $0.codexMem) * 100 }, pal.claude)],
-                            tip: "프로그램별 값은 압축된 메모리와 GPU 메모리까지 센 점유량입니다. 그래서 합이 실제 사용량보다 클 수 있습니다", pal: pal)
+                            tip: "프로그램별 값은 압축된 메모리와 GPU 메모리까지 센 점유량입니다. 그래서 합이 실제 사용량보다 클 수 있습니다", fill: mem.total, pal: pal)
         return Group { if width >= 900 { HStack(alignment: .top, spacing: 10) { a; b } } else { VStack(spacing: 10) { a; b } } }
     }
     /**
@@ -3114,6 +3236,9 @@ struct DashboardView: View {
                         row.help(cleaning && fixed ? "앱, 가상 머신, 데이터베이스는 다른 작업이 쓰고 있을 수 있어 여기서 끄지 않습니다. 그 프로그램에서 직접 끄십시오" : it.name)
                     }
                 }
+            }
+            if model.leftoverItems.count > 12 {
+                Text("메모리가 큰 12줄만 보입니다. \(model.leftoverItems.count - 12)줄이 더 있습니다").font(.system(size: 11)).foregroundColor(pal.text2).padding(.horizontal, 4)
             }
             if cleaning {
                 HStack(alignment: .center, spacing: 10) {
@@ -3182,9 +3307,10 @@ struct DashboardView: View {
                             LazyVGrid(columns: grid, alignment: .leading, spacing: 8) {
                                 ForEach(mains) { s in
                                     Pressable(radius: 12, lit: lit == s.pid || hoverPid == s.pid, action: { selected = selected == s.pid ? nil : s.pid }) {
-                                        SessionTile(s: s, cpu: model.cpuOf(s), mem: model.memOf(s), gpu: model.gpuBySession[s.pid] ?? 0, hist: model.hist[s.pid] ?? [], now: snap.at, selected: selected == s.pid, pal: pal,
-                                                    parentName: nil, use: model.usage[s.pid], phase: model.phase(s), work: model.working(s),
-                                                    subs: subs.filter { model.parentSession[$0.pid] == s.pid }.count, subsActive: subs.filter { model.parentSession[$0.pid] == s.pid && model.phase($0) == .active }.count)
+                                        SessionTile(s: s, cpu: model.cpuOf(s), mem: model.memOf(s), gpu: model.gpuBySession[s.pid] ?? 0, now: snap.at, selected: selected == s.pid, pal: pal,
+                                                    use: model.usage[s.pid], phase: model.phase(s), work: model.working(s),
+                                                    subs: subs.filter { model.parentSession[$0.pid] == s.pid }.count, subsActive: subs.filter { model.parentSession[$0.pid] == s.pid && model.phase($0) == .active }.count,
+                                                    hasGpu: model.gpu != nil)
                                     }
                                 }
                             }
@@ -3236,13 +3362,16 @@ struct DashboardView: View {
         let byLoad = ph == .active && s.state != "busy" && s.state != "shell" && s.subagents == 0
         let pending = (s.detail?.recent ?? []).last { $0.pending == true }
         let name = Text(s.label).font(.system(size: 12.5, weight: .semibold)).foregroundColor(pal.text)
+        let status = Text(byLoad ? "프로그램 실행 중" : "\(mark.label) \(sinceText(s.stateSince, now: snap.at))").font(.system(size: 11)).foregroundColor(pal.text2).lineLimit(1).fixedSize()
+        // Narrow, with nothing to say on a line of its own: the context fill goes under the state instead.
+        let ctxUnder = dense && doingWhat(s, pending) == nil
         let row = VStack(alignment: .leading, spacing: 6) {
-            HStack(alignment: dense ? .top : .center, spacing: 6) {
+            HStack(alignment: .top, spacing: 6) {
                 if ph == .active { LiveDot(color: tint) } else { Image(systemName: mark.symbol).font(.system(size: 11)).foregroundColor(tint).frame(width: 12) }
-                // The narrow layout never cuts a name: it takes a second line first.
-                if dense { name.lineLimit(2).multilineTextAlignment(.leading).fixedSize(horizontal: false, vertical: true) } else { name.lineLimit(1).truncationMode(.middle) }
+                // A title is a prompt: two lines, cut at the end, never in the middle.
+                name.lineLimit(2).truncationMode(.tail).multilineTextAlignment(.leading).fixedSize(horizontal: false, vertical: true)
                 Spacer(minLength: 4)
-                Text(byLoad ? "프로그램 실행 중" : "\(mark.label) \(sinceText(s.stateSince, now: snap.at))").font(.system(size: 11)).foregroundColor(pal.text2).lineLimit(1).fixedSize()
+                if ctxUnder { VStack(alignment: .trailing, spacing: 2) { status; if let p = s.context?.pct { ctxText(p, pal) } } } else { status }
             }
             if dense { doingLine(s, pending, pal) } else {
                 if let p = pending {
@@ -3260,6 +3389,12 @@ struct DashboardView: View {
                         stats(it.w, pal).padding(.leading, 18)
                     }
                 }
+                if s.subagents > 0 {
+                    HStack(spacing: 6) {
+                        Image(systemName: "person.2.fill").font(.system(size: 9.5)).foregroundColor(pal.text2).frame(width: 12)
+                        Text("서브에이전트 \(s.subagents)개 실행 중").font(.system(size: 11.5)).foregroundColor(pal.text)
+                    }
+                }
             }
             if !subs.isEmpty {
                 HStack(spacing: 6) {
@@ -3272,20 +3407,28 @@ struct DashboardView: View {
         }.padding(10).frame(maxWidth: .infinity, alignment: .leading).background(RoundedRectangle(cornerRadius: 8).fill(pal.well.opacity(0.55)))
         return Pressable(radius: 8, action: { pick(s) }) { row }.help(dense ? "누르면 이 세션이 열려 있는 터미널로 갑니다" : "")
     }
-    /** What a working session does right now, in one line: the tool call in flight, else its heaviest program, else that it is writing. Its context fill sits at the end. */
+    /**
+     * What a working session does right now, as one symbol and one line: why it waits for the user, else the tool call in
+     * flight, else its subagents, else its heaviest program, else that it is writing. Nil when there is nothing to say.
+     */
+    func doingWhat(_ s: Session, _ pending: ToolCall?) -> (symbol: String, text: String)? {
+        if needsUser(s), let r = waitingLabel(s) { return ("hand.raised.fill", r) }
+        if let p = pending { return (toolSymbol(p.tool), (p.target ?? "").isEmpty ? toolName(p.tool) : (p.target ?? "")) }
+        if s.subagents > 0 { return ("person.2.fill", "서브에이전트 \(s.subagents)개 실행 중") }
+        if let top = model.working(s, max: 1).first { return ("gearshape.2.fill", top.name) }
+        return s.state == "busy" ? ("ellipsis.bubble.fill", "응답을 쓰는 중") : nil
+    }
+    func ctxText(_ p: Double, _ pal: Pal) -> some View {
+        Text("컨텍스트 \(Int(p))%").font(.system(size: 10.5)).monospacedDigit().foregroundColor(severity(p, pal.text2, pal, warnAt: 80, critAt: 95).color).lineLimit(1).fixedSize()
+    }
+    /** doingWhat as a row with the context fill at its end. Nothing when doingWhat has nothing: the row's head then carries the fill. */
     @ViewBuilder func doingLine(_ s: Session, _ pending: ToolCall?, _ pal: Pal) -> some View {
-        let top = model.working(s, max: 1).first
-        let what: (symbol: String, text: String)? = pending.map { p in (toolSymbol(p.tool), (p.target ?? "").isEmpty ? toolName(p.tool) : (p.target ?? "")) }
-            ?? top.map { ("gearshape.2.fill", $0.name) } ?? (s.state == "busy" ? ("ellipsis.bubble.fill", "응답을 쓰는 중") : nil)
-        let ctx = s.context?.pct
-        if what != nil || ctx != nil {
+        if let w = doingWhat(s, pending) {
             HStack(alignment: .top, spacing: 6) {
-                if let w = what {
-                    Image(systemName: w.symbol).font(.system(size: 10)).foregroundColor(pal.text2).frame(width: 12, height: 14)
-                    Text(w.text).font(.system(size: 11.5)).foregroundColor(pal.text).lineLimit(2).multilineTextAlignment(.leading).fixedSize(horizontal: false, vertical: true)
-                }
+                Image(systemName: w.symbol).font(.system(size: 10)).foregroundColor(pal.text2).frame(width: 12, height: 14)
+                Text(w.text).font(.system(size: 11.5)).foregroundColor(pal.text).lineLimit(2).multilineTextAlignment(.leading).fixedSize(horizontal: false, vertical: true)
                 Spacer(minLength: 4)
-                if let p = ctx { Text("컨텍스트 \(Int(p))%").font(.system(size: 10.5)).monospacedDigit().foregroundColor(severity(p, pal.text2, pal, warnAt: 80, critAt: 95).color).lineLimit(1).fixedSize() }
+                if let p = s.context?.pct { ctxText(p, pal) }
             }
         }
     }
@@ -3293,9 +3436,9 @@ struct DashboardView: View {
     func idleRow(_ s: Session, _ snap: Snapshot, _ pal: Pal, dense: Bool, pick: @escaping (Session) -> Void) -> some View {
         let name = Text(s.label).font(.system(size: 12)).foregroundColor(pal.text2)
         return Pressable(radius: 6, action: { pick(s) }) {
-            HStack(alignment: dense ? .top : .center, spacing: 6) {
+            HStack(alignment: .top, spacing: 6) {
                 Image(systemName: "pause.circle").font(.system(size: 11)).foregroundColor(pal.text2).frame(width: 12)
-                if dense { name.lineLimit(2).multilineTextAlignment(.leading).fixedSize(horizontal: false, vertical: true) } else { name.lineLimit(1).truncationMode(.middle) }
+                name.lineLimit(2).truncationMode(.tail).multilineTextAlignment(.leading).fixedSize(horizontal: false, vertical: true)
                 Spacer(minLength: 4)
                 Text(sinceText(s.stateSince, now: snap.at)).font(.system(size: 10.5)).foregroundColor(pal.text2).fixedSize()
             }.padding(.vertical, 5).padding(.horizontal, 10).frame(maxWidth: .infinity, alignment: .leading)
@@ -3309,7 +3452,7 @@ struct DashboardView: View {
         let everyone = model.ordered(snap.sessions)
         let all = everyone.filter { model.parentSession[$0.pid] == nil }
         let subsOf: (Session) -> [Session] = { up in everyone.filter { model.parentSession[$0.pid] == up.pid } }
-        let busy: (Session) -> Bool = { s in model.phase(s) != .idle || subsOf(s).contains { model.phase($0) != .idle } }
+        let busy: (Session) -> Bool = { s in model.mainPhase(s, subs: subsOf(s)) != .idle }   // the same judgement as the band's count
         let live = all.filter { busy($0) }, idle = all.filter { !busy($0) }
         return VStack(alignment: .leading, spacing: 10) {
             if live.isEmpty { Text("작업 중인 세션이 없습니다").font(.system(size: 12)).foregroundColor(pal.text2) }
@@ -3349,11 +3492,22 @@ struct DashboardView: View {
         }
         return Group { if still { body } else { ScrollView { body } } }
     }
+    /** The last poll failed while an older snapshot is still shown: say how old the figures are, in a capsule like a warning's. */
+    func staleChip(_ snap: Snapshot, _ pal: Pal) -> some View {
+        HStack(spacing: 8) {
+            HStack(spacing: 6) {
+                Image(systemName: "exclamationmark.triangle.fill").font(.system(size: 11)).foregroundColor(pal.warning)
+                Text("새 값을 읽지 못했습니다. \(agoText(snap.at, now: Date().timeIntervalSince1970 * 1000)) 값입니다").font(.system(size: 12, weight: .medium)).foregroundColor(pal.text)
+            }.padding(.horizontal, 9).padding(.vertical, 5).background(Capsule().fill(pal.tile)).help(model.failure ?? "")
+            Spacer(minLength: 0)
+        }
+    }
     /** The band, the warnings and the scroll region. The band and the warnings stay put while the rest scrolls. */
     func leftColumn(_ pal: Pal, inner: CGFloat) -> some View {
         VStack(alignment: .leading, spacing: 12) {
             if let snap = model.snap {
                 band(snap, pal)
+                if model.failure != nil { staleChip(snap, pal) }
                 if let ws = snap.warnings, !ws.isEmpty { warnChips(ws, pal) }
                 if snap.sessions.isEmpty && !showDetail { Text("실행 중인 세션이 없습니다").font(.system(size: 13)).foregroundColor(pal.text2).frame(maxWidth: .infinity, maxHeight: .infinity) }
                 else { scrollRegion(snap, pal, inner: inner) }
@@ -3423,6 +3577,7 @@ struct DashboardView: View {
         VStack(alignment: .leading, spacing: 0) {
             if let snap = model.snap {
                 miniHeader(snap, pal)
+                if model.failure != nil { staleChip(snap, pal).padding(.horizontal, 12).padding(.bottom, 6) }
                 if let ws = snap.warnings, !ws.isEmpty {
                     VStack(alignment: .leading, spacing: 4) {
                         ForEach(ws) { w in
@@ -3455,7 +3610,11 @@ struct DashboardView: View {
             .background(pal.surface)
     }
     var body: some View {
-        if still { content(stillWidth) } else { GeometryReader { g in content(g.size.width) }.ignoresSafeArea() }
+        if still { content(stillWidth) } else {
+            // Esc closes what is open: the clean-up choices first, else the picked session's detail.
+            GeometryReader { g in content(g.size.width) }.ignoresSafeArea()
+                .onChange(of: ui.escapeTick) { _ in if cleaning { cleaning = false } else { selected = nil } }
+        }
     }
 }
 /** The animal is a rank, so the rank is said beside it: which species, where in the company, and what comes next. */
@@ -3731,6 +3890,7 @@ func dashboardMenu(_ app: App) -> NSMenu {
     winMenu.addItem(NSMenuItem(title: "닫기", action: #selector(NSWindow.performClose(_:)), keyEquivalent: "w"))
     winMenu.addItem(NSMenuItem(title: "최소화", action: #selector(NSWindow.performMiniaturize(_:)), keyEquivalent: "m"))
     winMenu.addItem(.separator())
+    let reload = NSMenuItem(title: "새로 고침", action: #selector(App.refreshNow), keyEquivalent: "r"); reload.target = app; winMenu.addItem(reload)
     for (title, key, action) in [("작게", "1", #selector(App.dashMini)), ("중간", "2", #selector(App.dashMedium)), ("크게", "3", #selector(App.dashLarge)), ("항상 위에 두기", "", #selector(App.dashPinMenu))] {
         let it = NSMenuItem(title: title, action: action, keyEquivalent: key); it.target = app; winMenu.addItem(it)
     }
@@ -3757,12 +3917,21 @@ final class App: NSObject {
     let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
     var panel: FloatPanel!
     var hosting: NSHostingView<PanelView>!
-    var frame = 0
+    var runnerTimer: DispatchSourceTimer?   // ticks the menu bar runner
+    var runnerInterval = 0.0                // the interval the timer is set to
+    var runnerPhase = 0.0                   // poses run so far, in poses
+    var runnerLast = 0.0                    // when the last tick ran
+    var runnerDrawn: (pose: Int, idle: Bool, species: String)?   // what the menu bar shows now
     var outside: Any?, keys: Any?
     var dash: NSWindow?
+    var dashKeys: Any?                      // the dashboard's Esc key monitor
     let dashUI = DashUI()
     var isOpen: Bool { panel.isVisible }
-    var dashOpen: Bool { dash?.isVisible == true }
+    /** The dashboard is on screen: open, not in the Dock, and not wholly covered by other windows. */
+    var dashOpen: Bool {
+        guard let d = dash else { return false }
+        return d.isVisible && !d.isMiniaturized && d.occlusionState.contains(.visible)
+    }
     /** Each session's work is asked for only while something that shows it is on screen. */
     func syncDetail() {
         var page = false
@@ -3777,7 +3946,7 @@ final class App: NSObject {
             let w = NSWindow(contentRect: NSRect(x: 0, y: 0, width: min(1480, room.width - 40), height: min(900, room.height - 60)), styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView], backing: .buffered, defer: false)
             w.title = "Sprag 대시보드"; w.isReleasedWhenClosed = false; w.titlebarAppearsTransparent = true; w.minSize = NSSize(width: 300, height: 200)
             // A plain surface, not a see-through material: the chart colours were checked against this one.
-            w.contentView = NSHostingView(rootView: DashboardView(model: model)); w.center()
+            w.contentView = NSHostingView(rootView: DashboardView(model: model, ui: dashUI)); w.center()
             // The last size and place come back next time. The self-test keeps the default frame and leaves the user's saved one alone.
             if selftest == nil { w.setFrameUsingName("SpragDashboard"); w.setFrameAutosaveName("SpragDashboard"); dashUI.pinned = UserDefaults.standard.bool(forKey: "dashPinned") }
             w.level = dashUI.pinned ? .floating : .normal
@@ -3787,6 +3956,15 @@ final class App: NSObject {
             w.addTitlebarAccessoryViewController(accessory)
             NotificationCenter.default.addObserver(forName: NSWindow.didResizeNotification, object: w, queue: .main) { [weak self] _ in self?.syncDashSize() }
             NotificationCenter.default.addObserver(forName: NSWindow.willCloseNotification, object: w, queue: .main) { [weak self] _ in DispatchQueue.main.async { self?.syncDetail(); NSApp.setActivationPolicy(.accessory) } }
+            // Hidden in the Dock or behind other windows, nobody reads the sessions' work: stop asking for it until it shows again.
+            for name in [NSWindow.didMiniaturizeNotification, NSWindow.didDeminiaturizeNotification, NSWindow.didChangeOcclusionStateNotification] {
+                NotificationCenter.default.addObserver(forName: name, object: w, queue: .main) { [weak self] _ in self?.syncDetail() }
+            }
+            // Esc in the dashboard closes what is open in it; every other key goes on as before.
+            dashKeys = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] e in
+                guard let self = self, e.keyCode == 53, let d = self.dash, NSApp.keyWindow === d else { return e }
+                self.dashUI.escapeTick += 1; return nil
+            }
             dash = w
             syncDashSize()
         }
@@ -3854,7 +4032,12 @@ final class App: NSObject {
         item.button?.font = NSFont.monospacedDigitSystemFont(ofSize: 12, weight: .regular)
         item.button?.target = self; item.button?.action = #selector(toggle)
         model.onUpdate = { [weak self] in self?.title(); if self?.isOpen == true { self?.place() } }
-        animate(); poll()
+        let t = DispatchSource.makeTimerSource(queue: .main)
+        t.setEventHandler { [weak self] in self?.animate() }
+        runnerTimer = t
+        animate()   // the first tick draws the runner and sets the timer's interval
+        t.resume()
+        poll()
     }
     func title() {
         guard let s = model.snap, let b = item.button else { item.button?.title = ""; return }
@@ -3889,13 +4072,30 @@ final class App: NSObject {
         }
         // RunCat's rule, on the same thing RunCat measures: the whole machine. A runner that strolls while the machine is
         // flat out, because the agent sessions' own share happens to be small, reads as wrong.
-        let load = min(100, max(0, (model.sysCpu ?? 0) * 100))
-        item.button?.image = runner(runnerSpecies(model.snap?.animal?.grade), frame: frame, idle: load < 5)
-        frame += 1
+        let load = min(100, max(0, (model.sysCpu ?? 0) * 100)), idle = load < 5
         // RunCat's own curve: one stride takes (100 - load) / 60 seconds, so the pace climbs steeply as the machine fills up.
-        // The stride is spread over this runner's poses, and a frame never comes faster than a display shows it.
-        let gap = load < 5 ? 0.8 : max(1.0 / 60, (100 - load) / 60 / Double(GAL.count))
-        DispatchQueue.main.asyncAfter(deadline: .now() + gap) { [weak self] in self?.animate() }
+        // The stride is spread over this runner's poses. The pose follows the clock, not the count of ticks: a late tick
+        // skips ahead instead of slowing the stride down, which is what made the runner stumble under load.
+        let pose = idle ? 0.8 : max(1.0 / 60, (100 - load) / 60 / Double(GAL.count))
+        let now = CACurrentMediaTime(), dt = runnerLast > 0 ? min(now - runnerLast, 0.5) : 0
+        // A tick that comes about a whole number of poses after the last one moves exactly that many. Kept as a fraction,
+        // the timer's jitter made a pose that sat near a boundary show twice or not at all.
+        var moved = dt / pose
+        if moved >= 0.75, abs(moved - moved.rounded()) < 0.25 { moved = moved.rounded() }
+        runnerLast = now; runnerPhase += moved
+        let frame = Int(runnerPhase), sp = runnerSpecies(model.snap?.animal?.grade)
+        let drawn = (pose: idle ? frame : frame % GAL.count, idle: idle, species: sp.id)
+        if runnerDrawn.map({ $0.pose != drawn.pose || $0.idle != idle || $0.species != sp.id }) ?? true {
+            item.button?.image = idle ? runner(sp, frame: frame, idle: true) : runnerFrames(sp)[frame % GAL.count]
+            runnerDrawn = drawn
+        }
+        // At most 30 ticks a second: at the fastest pace a tick moves two poses on. The timer is set again only when the
+        // wanted interval moved by more than a tenth.
+        let interval = idle ? 0.8 : max(1.0 / 30, pose)
+        if let t = runnerTimer, runnerInterval == 0 || abs(interval - runnerInterval) > runnerInterval * 0.1 {
+            runnerInterval = interval
+            t.schedule(deadline: .now() + interval, repeating: interval, leeway: .milliseconds(2))
+        }
     }
     func poll() {
         model.refresh()
@@ -4000,7 +4200,7 @@ func fitCheck(_ label: String) {
     print("\(label) CHECK top inside screen: \(f.maxY <= vis.maxY) | bottom inside screen: \(f.minY >= vis.minY) | whole content shown: \(f.height >= fit.height - 0.5) | right inside: \(f.maxX <= vis.maxX)")
 }
 @MainActor func render<V: View>(_ view: V, _ path: String, dark: Bool = true) {
-    let r = ImageRenderer(content: view.background(dark ? Color(white: 0.17) : Color(white: 0.93)).environment(\.colorScheme, dark ? .dark : .light))
+    let r = ImageRenderer(content: view.background(dark ? Color(white: 0.17) : Color(white: 0.93)).environment(\.colorScheme, dark ? .dark : .light).environment(\.stillRender, true))
     r.scale = 2
     if let img = r.nsImage { png(img, path) }
 }

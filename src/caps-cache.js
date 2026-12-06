@@ -7,6 +7,14 @@
  *
  * Stale data is worse than missing data — if the saved snapshot is older
  * than `maxAgeMs` the loader returns null and the table view stays quiet.
+ *
+ * Every open Claude Code session writes this file, and sessions disagree: one
+ * has seen seven_day at 16%, another at 21%, a third has no window at all.
+ * Overwriting made the file flip between those. persistSnapshot therefore
+ * merges per window (mergeCaps): a window seen by any statusline in the last
+ * 10 minutes is carried over, a later `resetsAt` beats an earlier one, inside
+ * one reset window the larger usage wins (usage never shrinks within a window),
+ * and a window that already reset is dropped.
  */
 
 import { readFileSync, existsSync, mkdirSync } from 'node:fs';
@@ -21,22 +29,100 @@ function ensureDir() {
   if (!existsSync(dir)) mkdirSync(dir, { recursive: true });
 }
 
+/** A window no statusline has reported for this long is dropped from the merged file. */
+const CARRY_MS = 10 * 60 * 1000;
+/** Without a known `resetsAt`, a smaller incoming value replaces the stored one only after this long. */
+const UNKNOWN_RESET_FRESH_MS = 30 * 1000;
+/** Two `resetsAt` values this close (seconds) are the same window. */
+const SAME_WINDOW_SECS = 60;
+
+const isNum = (v) => typeof v === 'number' && Number.isFinite(v);
+const knownReset = (w) => isNum(w.resetsAt) && w.resetsAt > 0;
+const cmpValue = (a, b) => (isNum(a.spend) && isNum(b.spend) ? [a.spend, b.spend] : [a.usedPct, b.usedPct]);
+
+function windowRank(key) {
+  if (key === 'five_hour') return 0;
+  if (key === 'seven_day') return 1;
+  if (key.startsWith('seven_day_')) return 2;
+  return 3;
+}
+
+/**
+ * Merge the windows already in the file with the ones this render saw.
+ * `resetsAt` is epoch seconds, `seenAt` is ms.
+ *
+ * @param {{ capturedAt?: number, caps?: object|null }|null} prev  what the file held (null when none)
+ * @param {object|null} nextCaps  caps this render saw ({ windows: [...] } or null)
+ * @param {number} now  ms
+ * @returns {object|null}  the caps to write; null when no window is left
+ */
+export function mergeCaps(prev, nextCaps, now = Date.now()) {
+  const usable = (w) => w && typeof w === 'object' && typeof w.key === 'string' && isNum(w.usedPct);
+  const live = (w) => !(knownReset(w) && w.resetsAt * 1000 <= now);
+
+  const prevMap = new Map();
+  const prevWindows = normalizeCaps(prev?.caps)?.windows;
+  if (Array.isArray(prevWindows)) {
+    for (const w of prevWindows) {
+      if (!usable(w)) continue;
+      const seenAt = isNum(w.seenAt) ? w.seenAt : prev?.capturedAt;
+      if (!isNum(seenAt)) continue;
+      if (!live(w) || now - seenAt > CARRY_MS) continue;
+      prevMap.set(w.key, { ...w, seenAt });
+    }
+  }
+  const nextMap = new Map();
+  const nextWindows = normalizeCaps(nextCaps)?.windows;
+  if (Array.isArray(nextWindows)) {
+    for (const w of nextWindows) {
+      if (!usable(w) || !live(w)) continue;
+      nextMap.set(w.key, { ...w, seenAt: now });
+    }
+  }
+
+  const merged = [];
+  for (const [key, n] of nextMap) {
+    const p = prevMap.get(key);
+    if (!p) { merged.push(n); continue; }
+    if (knownReset(p) && knownReset(n)) {
+      if (Math.abs(p.resetsAt - n.resetsAt) > SAME_WINDOW_SECS) {
+        merged.push(n.resetsAt > p.resetsAt ? n : p);
+      } else {
+        const [pv, nv] = cmpValue(p, n);
+        merged.push(nv >= pv ? n : { ...p, seenAt: now });
+      }
+    } else {
+      const [pv, nv] = cmpValue(p, n);
+      merged.push(nv >= pv || now - p.seenAt > UNKNOWN_RESET_FRESH_MS ? n : p);
+    }
+  }
+  for (const [key, p] of prevMap) if (!nextMap.has(key)) merged.push(p);
+
+  if (!merged.length) return null;
+  merged.sort((a, b) => windowRank(a.key) - windowRank(b.key) || (a.key < b.key ? -1 : a.key > b.key ? 1 : 0));
+  return { ...(nextCaps && typeof nextCaps === 'object' ? nextCaps : {}), windows: merged };
+}
+
 /**
  * Persist whatever subset of statusline state we have right now. A null/empty
- * snapshot is a no-op so callers don't have to guard.
+ * snapshot is a no-op so callers don't have to guard. Caps are merged with the
+ * file's current windows (see the header) instead of replacing them.
  *
  * @param {{ caps?: object|null, model?: string|null }|null} snapshot
+ * @param {{ now?: number }} [opts]
  */
-export function persistSnapshot(snapshot) {
+export function persistSnapshot(snapshot, { now = Date.now() } = {}) {
   if (!snapshot) return;
   const hasCaps = !!snapshot.caps;
   const hasModel = typeof snapshot.model === 'string' && snapshot.model.length > 0;
   if (!hasCaps && !hasModel) return;
   try {
     ensureDir();
+    let prev = null;
+    try { prev = JSON.parse(readFileSync(CACHE_PATH, 'utf8')); } catch { prev = null; }
     const payload = {
-      capturedAt: Date.now(),
-      caps: snapshot.caps || null,
+      capturedAt: now,
+      caps: mergeCaps(prev, snapshot.caps || null, now),
       model: snapshot.model || null,
     };
     // tmp + rename: the statusline reads this every tick and must never see a

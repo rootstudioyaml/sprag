@@ -137,6 +137,25 @@ test('drawing closures handed to NSImage(size:flipped:) stay short enough for Sw
   assert.deepEqual(long, [], 'move the drawing into a function and call it from the closure');
 });
 
+// A SwiftUI animation with repeatForever redraws the whole window on every frame, and it kept doing so after the dashboard
+// window was closed: the app held a third of a core (measured 2026-12-06: 30% with the pulse, 2.3% without). A pulse is
+// drawn with a Core Animation layer instead (PulseRingView), which costs nothing once its window is gone.
+test('the Swift source has no SwiftUI animation that repeats forever', () => {
+  const src = readFileSync(BAR_SOURCE, 'utf8');
+  assert.ok(!src.includes('repeatForever'),
+    'repeatForever redraws the window every frame even after it closes (30% of a core); animate with a CALayer instead');
+});
+
+// The CLI puts waitingFor on every session row (src/agent-activity.js). The app decodes it as an optional so a snapshot
+// from an older CLI, which has no such field, still decodes.
+test('the Swift Session decodes waitingFor as an optional string', () => {
+  const src = readFileSync(BAR_SOURCE, 'utf8');
+  const decl = src.match(/struct Session: Decodable[^{]*\{([\s\S]*?)\n\}/);
+  assert.ok(decl, 'struct Session is in the source');
+  assert.match(decl[1], /\blet waitingFor: String\?/, 'Session must carry waitingFor: String? to match src/agent-activity.js');
+  assert.match(readFileSync(join(ROOT, 'src', 'agent-activity.js'), 'utf8'), /waitingFor:/);
+});
+
 test('barPaths puts the binary under the build id and the state files in the data directory', () => {
   const p = barPaths({ dataDir: '/home/me/data', version: '1.2.3' });
   assert.equal(p.dir, join('/home/me/data', 'bar'));

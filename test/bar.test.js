@@ -174,7 +174,7 @@ test('a codex process with no codex or Claude session above it is one row, and i
   assert.equal(snap.sessions.length, 1);
   assert.deepEqual(snap.sessions[0], {
     agent: 'codex', pid: 400, sessionId: null, name: 'codex', title: null, project: null, cwd: null, kind: null,
-    state: null, stateSince: null, tools: [], subagents: 0,
+    state: null, stateSince: null, waitingFor: null, tools: [], subagents: 0,
     model: null, modelName: null, effort: null, context: null, usage: null,
     cpu: 4.5, cpuPct: 1.1, rssMb: 55, procs: 3,
   });
@@ -183,6 +183,34 @@ test('a codex process with no codex or Claude session above it is one row, and i
   const table = parsePs(`${PS_TEXT}\n  600   101   1.0  1024 codex`);
   const again = collect(t, { claudeDir, ps: () => table, now: NOW, readChip: noChip });
   assert.deepEqual(again.sessions.map((s) => `${s.agent}:${s.pid}`).sort(), ['claude:100', 'codex:400']);
+});
+
+test('a Claude row carries the session file waitingFor, trimmed to one line of at most 80 characters', (t) => {
+  const claudeDir = tmp(t);
+  writeSession(claudeDir, 100, { waitingFor: 'dialog open' });
+  writeSession(claudeDir, 200, { waitingFor: 42 });
+  writeSession(claudeDir, 300, { waitingFor: '  \n\t ' });
+  writeSession(claudeDir, 400, { waitingFor: `first line\n${'x'.repeat(100)}` });
+  writeSession(claudeDir, 500);
+  const table = parsePs(['100 1 0 1 claude', '200 1 0 1 claude', '300 1 0 1 claude', '400 1 0 1 claude', '500 1 0 1 claude'].join('\n'));
+  const snap = collect(t, { claudeDir, ps: () => table });
+  const row = (pid) => snap.sessions.find((s) => s.pid === pid);
+  assert.equal(row(100).waitingFor, 'dialog open');
+  assert.equal(row(200).waitingFor, null);
+  assert.equal(row(300).waitingFor, null);
+  assert.equal(row(500).waitingFor, null);
+  assert.equal(row(400).waitingFor, `first line ${'x'.repeat(69)}…`);
+  assert.equal(Array.from(row(400).waitingFor).length, 81);
+  assert.ok(!row(400).waitingFor.includes('\n'));
+  const keys = Object.keys(row(100));
+  assert.equal(keys[keys.indexOf('stateSince') + 1], 'waitingFor');
+});
+
+test('a Codex row has waitingFor null', (t) => {
+  const snap = collect(t, { claudeDir: tmp(t), ps: () => parsePs(PS_TEXT) });
+  assert.equal(snap.sessions.length, 1);
+  assert.equal(snap.sessions[0].agent, 'codex');
+  assert.equal(snap.sessions[0].waitingFor, null);
 });
 
 test('pendingTools returns only calls without a result, in order, and [] for an unreadable file', (t) => {

@@ -5,9 +5,12 @@
  * Where the data comes from:
  *   - Claude Code writes <claudeDir>/sessions/<pid>.json for every running
  *     process: pid, sessionId, cwd, name, status ('busy' or 'idle'),
- *     statusUpdatedAt, updatedAt, kind, entrypoint. This is an undocumented
- *     internal file; the fields were checked against Claude Code 2.1.319 on
- *     2026-11-21. It may be missing or change shape, so every read here is
+ *     waitingFor (why it waits for the user: "dialog open", "input needed",
+ *     "sandbox request", "goal proposal"), statusUpdatedAt, updatedAt, kind,
+ *     entrypoint. This is an undocumented internal file; the fields were
+ *     checked against Claude Code 2.1.319 on 2026-11-21 (waitingFor on
+ *     2026-12-06, from the names in its binary; no live value was observed).
+ *     It may be missing or change shape, so every read here is
  *     defensive and a surprise never fails the command. The `.key` files in the
  *     same folder are never read.
  *   - The tool a busy session is running is the last `tool_use` in its
@@ -285,6 +288,15 @@ export function pickTitle(file, hints) {
   return prompt ? clipTitle(prompt) : null;
 }
 
+/** The session file's `waitingFor` as one short line, or null when it is absent or blank. */
+function waitingText(v) {
+  if (typeof v !== 'string') return null;
+  const text = v.replace(/\s+/g, ' ').trim();
+  if (!text) return null;
+  const chars = Array.from(text);
+  return chars.length > TITLE_MAX ? `${chars.slice(0, TITLE_MAX).join('')}…` : text;
+}
+
 function claudeRow(file, { claudeDir, dataDir, now, table, env, getCache, detail, promptCache }) {
   const cwd = typeof file.cwd === 'string' && file.cwd ? file.cwd : null;
   const project = dirName(cwd);
@@ -314,6 +326,7 @@ function claudeRow(file, { claudeDir, dataDir, now, table, env, getCache, detail
     kind: typeof file.kind === 'string' ? file.kind : null,
     state,
     stateSince: Number.isFinite(file.statusUpdatedAt) ? file.statusUpdatedAt : null,
+    waitingFor: waitingText(file.waitingFor),
     tools,
     subagents,
     model: usage.model,
@@ -401,7 +414,7 @@ export function collectActivity({
       if (nested) continue;
       const row = {
         agent: 'codex', pid: p.pid, sessionId: null, name: 'codex', title: null, project: null, cwd: null, kind: null,
-        state: null, stateSince: null, tools: [], subagents: 0,
+        state: null, stateSince: null, waitingFor: null, tools: [], subagents: 0,
         model: null, modelName: null, effort: null, context: null, usage: null,
         cpu: 0, cpuPct: null, rssMb: 0, procs: 0,
       };
