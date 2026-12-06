@@ -1,5 +1,6 @@
 /**
- * Subagents that are running right now, for the statusline's leading chip.
+ * Subagents that are running right now, for the statusline's leading chip and
+ * for `sprag bar`. Both count by the same rule.
  *
  * Claude Code keeps one transcript per subagent run beside the session's own:
  *   <projects>/<slug>/<sessionId>.jsonl                      the session
@@ -20,12 +21,26 @@
  *     is the cheapest and most reliable signal.
  *   - A run killed with its session never gets the key. The recent-modification
  *     window below is what keeps those from counting forever.
- * So a run is "running" when its transcript was modified within the window and
- * its meta file does not say `finished`.
+ *
+ * How long a working run stays silent was measured on 487 transcripts
+ * (2026-12-06). The window was 30 s until then, and a working run is silent for
+ * longer than that during 32% of its running time (20% at 60 s, 10% at 120 s,
+ * 2.4% at 300 s, counting silences up to 10 minutes as running). The silences
+ * are long tool calls and waits for the model's first output, so the chip and
+ * the bar's rows went out and came back while the run worked. Of the 15 runs
+ * whose meta file never got `finished`, 7 end on a user record whose text
+ * starts with `[Request interrupted by user`, 5 on a tool result
+ * `Exit code 137` (killed with their session), 2 stop mid-flight and 1 was
+ * running at measurement time.
+ * So a run is "running" when its meta file does not say `finished`, its
+ * transcript was modified within 10 minutes and its newest user or assistant
+ * record is not that interrupt marker. What the wider window costs: a run that
+ * dies with no marker in a session that lives on is shown for up to 10 minutes.
  *
  * This is the statusline path, re-run every few seconds, so the cost is one
- * readdir and one stat per transcript, a meta read for the few recent ones and a
- * tail read (a few KB) for at most MAX_FILES of them. Nothing parses a whole file.
+ * readdir and one stat per transcript, a meta read for the ones written within
+ * the window and one tail read (16 KiB) for each of those that is unfinished.
+ * Nothing parses a whole file.
  */
 
 import { closeSync, openSync, readdirSync, readFileSync, readSync, statSync } from 'node:fs';
@@ -35,27 +50,32 @@ import { modelFamily } from './savings-ledger.js';
 /**
  * A run silent for longer than this is treated as gone. A live run writes a
  * record per model turn and per tool result, but a long tool call (a test suite,
- * a render) writes nothing until it returns, so the window is wider than a turn.
+ * a render) or a slow first answer writes nothing until it returns; see the
+ * measurement above for why this is minutes and not seconds.
  */
-export const RUNNING_WINDOW_MS = 30_000;
-/** Most transcripts whose model is read per render. */
+export const RUNNING_WINDOW_MS = 10 * 60_000;
+/** Most runs whose model is named in the chip. */
 export const MAX_FILES = 5;
 const TAIL_BYTES = 16 * 1024;
 /** Longest family name shown, as in the session chip. */
 const FAMILY_MAX = 14;
+const INTERRUPT_MARK = '[Request interrupted by user';
 
-/** The model id named last in the final bytes of a transcript, or null. */
-function modelFromTail(file, size) {
+/**
+ * The final bytes of a transcript as text, and whether the read began inside a
+ * line. Read once per run: the interrupt check and the model both come from it.
+ * An unreadable file gives empty text.
+ */
+function readTail(file, size) {
   let fd;
   try {
     fd = openSync(file, 'r');
     const len = Math.min(size, TAIL_BYTES);
     const buf = Buffer.alloc(len);
-    readSync(fd, buf, 0, len, size - len);
-    const hits = [...buf.toString('utf8').matchAll(/"model":"([^"]+)"/g)];
-    return hits.length ? hits[hits.length - 1][1] : null;
+    const got = readSync(fd, buf, 0, len, size - len);
+    return { text: buf.toString('utf8', 0, got), cut: size - len > 0 };
   } catch {
-    return null;
+    return { text: '', cut: false };
   } finally {
     if (fd !== undefined) {
       try { closeSync(fd); } catch { /* nothing to release */ }
@@ -63,17 +83,97 @@ function modelFromTail(file, size) {
   }
 }
 
-/** True when the run's meta file says it ended. Unreadable or absent counts as running. */
-function isFinished(metaFile) {
+/** The model id named last in a tail, or null. */
+function modelIn(text) {
+  const hits = [...text.matchAll(/"model":"([^"]+)"/g)];
+  return hits.length ? hits[hits.length - 1][1] : null;
+}
+
+/** The string a meta field holds, trimmed, or null when it is missing, not a string or blank. */
+function metaText(v) {
+  if (typeof v !== 'string') return null;
+  const text = v.trim();
+  return text === '' ? null : text;
+}
+
+/** The parsed meta file, or null when it is unreadable or not an object. Unreadable or absent counts as running. */
+function readMeta(metaFile) {
   try {
-    return JSON.parse(readFileSync(metaFile, 'utf8')).finished === true;
+    const meta = JSON.parse(readFileSync(metaFile, 'utf8'));
+    return meta && typeof meta === 'object' ? meta : null;
   } catch {
-    return false;
+    return null;
   }
 }
 
 /**
- * The subagents of the session behind `transcriptPath` that are still working.
+ * True when the newest user or assistant record in a tail is the marker Claude
+ * Code writes when the user interrupts: the run ended there and its meta file
+ * will never say so. A line that does not parse is passed over.
+ */
+function endedByInterrupt({ text, cut }) {
+  const lines = text.split('\n');
+  // A read that did not start at byte 0 begins inside a line.
+  if (cut) lines.shift();
+  for (let i = lines.length - 1; i >= 0; i--) {
+    const line = lines[i];
+    if (!line || !(line.includes('"type":"user"') || line.includes('"type":"assistant"'))) continue;
+    let entry;
+    try { entry = JSON.parse(line); } catch { continue; }
+    if (!entry || (entry.type !== 'user' && entry.type !== 'assistant')) continue;
+    if (entry.type !== 'user') return false;
+    const content = entry.message?.content;
+    if (typeof content === 'string') return content.startsWith(INTERRUPT_MARK);
+    if (Array.isArray(content)) {
+      const first = content.find((item) => item?.type === 'text');
+      return typeof first?.text === 'string' && first.text.startsWith(INTERRUPT_MARK);
+    }
+    return false;
+  }
+  return false;
+}
+
+/**
+ * Every run of the session that still works, newest written first (ties by id),
+ * each with the tail that was read to decide. [] when the path is not a
+ * transcript or the folder is missing.
+ */
+function liveRuns(transcriptPath, now, windowMs) {
+  if (typeof transcriptPath !== 'string' || !transcriptPath.endsWith('.jsonl')) return [];
+  const dir = join(transcriptPath.slice(0, -'.jsonl'.length), 'subagents');
+  let names;
+  try {
+    names = readdirSync(dir);
+  } catch {
+    return [];
+  }
+  const runs = [];
+  for (const name of names) {
+    if (!name.startsWith('agent-') || !name.endsWith('.jsonl')) continue;
+    const file = join(dir, name);
+    let st;
+    try { st = statSync(file); } catch { continue; }
+    if (now - st.mtimeMs > windowMs) continue;
+    const meta = readMeta(file.slice(0, -'.jsonl'.length) + '.meta.json');
+    if (meta?.finished === true) continue;
+    const tail = readTail(file, st.size);
+    if (endedByInterrupt(tail)) continue;
+    runs.push({
+      id: name.slice('agent-'.length, -'.jsonl'.length),
+      file,
+      mtimeMs: st.mtimeMs,
+      type: metaText(meta?.agentType),
+      description: metaText(meta?.description),
+      tail: tail.text,
+    });
+  }
+  return runs.sort((a, b) => b.mtimeMs - a.mtimeMs || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+}
+
+/**
+ * The subagents of the session behind `transcriptPath` that are still working,
+ * as the statusline chip shows them: how many, and the model families of the
+ * newest few.
  *
  * @param {string|null} transcriptPath the statusline payload's `transcript_path`
  * @param {{ now?: number, windowMs?: number, maxFiles?: number }} [o]
@@ -81,29 +181,11 @@ function isFinished(metaFile) {
  *   null when nothing is running (the common case) or the directory is missing
  */
 export function runningSubagents(transcriptPath, { now = Date.now(), windowMs = RUNNING_WINDOW_MS, maxFiles = MAX_FILES } = {}) {
-  if (typeof transcriptPath !== 'string' || !transcriptPath.endsWith('.jsonl')) return null;
-  const dir = join(transcriptPath.slice(0, -'.jsonl'.length), 'subagents');
-  let names;
-  try {
-    names = readdirSync(dir);
-  } catch {
-    return null;
-  }
-  const live = [];
-  for (const name of names) {
-    if (!name.startsWith('agent-') || !name.endsWith('.jsonl')) continue;
-    const file = join(dir, name);
-    let st;
-    try { st = statSync(file); } catch { continue; }
-    if (now - st.mtimeMs > windowMs) continue;
-    if (isFinished(file.slice(0, -'.jsonl'.length) + '.meta.json')) continue;
-    live.push({ file, size: st.size, mtimeMs: st.mtimeMs });
-  }
+  const live = liveRuns(transcriptPath, now, windowMs);
   if (live.length === 0) return null;
-  live.sort((a, b) => b.mtimeMs - a.mtimeMs);
   const byFamily = new Map();
   for (const run of live.slice(0, maxFiles)) {
-    const model = modelFromTail(run.file, run.size);
+    const model = modelIn(run.tail);
     if (!model) continue;
     const fam = modelFamily(model);
     const name = fam.length > FAMILY_MAX ? `${fam.slice(0, FAMILY_MAX - 1)}…` : fam;
@@ -113,4 +195,14 @@ export function runningSubagents(transcriptPath, { now = Date.now(), windowMs = 
     .map(([family, runs]) => ({ family, runs }))
     .sort((a, b) => b.runs - a.runs || a.family.localeCompare(b.family));
   return { count: live.length, families };
+}
+
+/**
+ * The same runs one by one, for `sprag bar`: which run, what it was asked to do
+ * and when it last wrote.
+ * @returns {Array<{ id: string, file: string, mtimeMs: number, type: string|null, description: string|null }>}
+ *   newest written first (mtimeMs descending, ties by id ascending); [] when nothing runs or the folder is missing
+ */
+export function workingSubagents(transcriptPath, { now = Date.now(), windowMs = RUNNING_WINDOW_MS } = {}) {
+  return liveRuns(transcriptPath, now, windowMs).map(({ tail, ...run }) => run);
 }

@@ -16,7 +16,9 @@
  *   - The tool a busy session is running is the last `tool_use` in its
  *     transcript that has no `tool_result` yet, found by regex over the final
  *     bytes of the file. Nothing parses a whole transcript.
- *   - Subagents come from runningSubagents() (statusline-running.js).
+ *   - Subagents come from workingSubagents() (statusline-running.js): unfinished,
+ *     written within 10 minutes and not ended by an interrupt, the same rule the
+ *     statusline chip counts by.
  *   - CPU and memory come from one `ps` call. Every process is charged to the
  *     nearest session root above it, so a session's row includes its tool
  *     processes and an inner session started from a tool counts only for itself.
@@ -41,8 +43,11 @@
  *   - A Claude row's effort level is the one the statusline recorded in the user
  *     data folder (session-effort.js); Codex rows read theirs from the rollout.
  *   - With `detail`, each row also carries the session's latest typed request, its
- *     last reply, its recent tool calls (agent-detail.js, from the transcript tail)
- *     and its heaviest child processes. Without it none of that is read.
+ *     last reply, its recent tool calls (agent-detail.js, from the transcript tail),
+ *     its running subagents (the task each was given, its model and its recent tool
+ *     calls, from the head and tail of each subagent transcript) and its heaviest
+ *     child processes. Without it none of that is read, and a subagent transcript
+ *     is read for nothing but the interrupt check of workingSubagents().
  *
  * The child processes this module starts are `ps`, and `lsof` while a Codex
  * process is running. It never re-runs the sprag CLI and never spawns a
@@ -57,7 +62,7 @@ import { execFileSync } from 'node:child_process';
 import os from 'node:os';
 import { basename, join } from 'node:path';
 import { claudeConfigDir, projectTranscriptDir } from './commands/panel.js';
-import { runningSubagents } from './statusline-running.js';
+import { workingSubagents } from './statusline-running.js';
 import { userDataDir } from './paths.js';
 import { readTeamChip } from './team-sync.js';
 import { SPECIES, GRADES } from './office-species.js';
@@ -66,7 +71,8 @@ import { loadCache } from './session-cache.js';
 import { codexUserDir } from './agent.js';
 import { userLanguage } from './config.js';
 import { readSessionEffort } from './session-effort.js';
-import { sessionDetail, sessionTitleHints } from './agent-detail.js';
+import { sessionDetail, sessionTitleHints, subagentDetail, tidy } from './agent-detail.js';
+import { shortModelName } from './formatters/statusline.js';
 import { writeStateFile } from './state-file.js';
 import { currentWarnings } from './agent-warnings.js';
 import {
@@ -81,6 +87,8 @@ const CLAUDE_COMMS = new Set(['claude', 'node', 'bun']);
 const MAX_HOPS = 64;
 /** Child processes listed per row with `detail`. */
 const DETAIL_PROCS = 5;
+/** Subagents listed per row with `detail`. */
+const DETAIL_AGENTS = 8;
 const PROMPT_CACHE_FILE = 'bar-prompts.json';
 const PROMPT_CACHE_TTL_MS = 24 * 60 * 60 * 1000;
 /** An unchanged entry is rewritten for its `seenAt` only this often, so a poll every few seconds does not write every time. */
@@ -297,6 +305,35 @@ function waitingText(v) {
   return chars.length > TITLE_MAX ? `${chars.slice(0, TITLE_MAX).join('')}…` : text;
 }
 
+/**
+ * The running subagents of a row for `detail`, from the newest written run on.
+ * They are sorted by start so a row keeps its place while the run works: the
+ * order they were written in changes with every tool result.
+ */
+function agentsOf(runs) {
+  const agents = runs.slice(0, DETAIL_AGENTS).map((run) => {
+    const { model, startedAt, prompt, reply, recent } = subagentDetail({ transcript: run.file });
+    return {
+      id: run.id,
+      type: run.type ? tidy(run.type, 40) : null,
+      description: run.description ? tidy(run.description, 80) : null,
+      model,
+      modelName: model ? shortModelName(model) : null,
+      startedAt,
+      lastAt: Math.round(run.mtimeMs),
+      prompt,
+      reply,
+      recent,
+    };
+  });
+  const startKey = (a) => (a.startedAt === null ? Infinity : a.startedAt);
+  return agents.sort((a, b) => {
+    const ka = startKey(a);
+    const kb = startKey(b);
+    return (ka === kb ? 0 : ka < kb ? -1 : 1) || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
+  });
+}
+
 function claudeRow(file, { claudeDir, dataDir, now, table, env, getCache, detail, promptCache }) {
   const cwd = typeof file.cwd === 'string' && file.cwd ? file.cwd : null;
   const project = dirName(cwd);
@@ -306,8 +343,8 @@ function claudeRow(file, { claudeDir, dataDir, now, table, env, getCache, detail
   if (cwd) {
     try { transcript = join(projectTranscriptDir(cwd, { claudeDir }), `${file.sessionId}.jsonl`); } catch { transcript = null; }
   }
-  let subagents = 0;
-  try { subagents = runningSubagents(transcript, { now })?.count ?? 0; } catch { subagents = 0; }
+  let runs = [];
+  try { runs = workingSubagents(transcript, { now }); } catch { runs = []; }
   // A call the user interrupted never gets a result, so only a busy session shows tools.
   const tools = state === 'busy' ? pendingTools(transcript) : [];
   const usage = claudeSessionDetail({ sessionId: file.sessionId, transcript, dataDir, cache: getCache(), env, now });
@@ -328,7 +365,7 @@ function claudeRow(file, { claudeDir, dataDir, now, table, env, getCache, detail
     stateSince: Number.isFinite(file.statusUpdatedAt) ? file.statusUpdatedAt : null,
     waitingFor: waitingText(file.waitingFor),
     tools,
-    subagents,
+    subagents: runs.length,
     model: usage.model,
     modelName: usage.modelName,
     effort,
@@ -344,7 +381,7 @@ function claudeRow(file, { claudeDir, dataDir, now, table, env, getCache, detail
     const known = transcript && promptCache ? promptCache.known(transcript) : null;
     const { size, ...seen } = sessionDetail({ transcript, known });
     if (transcript && promptCache && Number.isFinite(size)) promptCache.remember(transcript, size, seen.prompt);
-    row.detail = { ...seen, procs: [] };
+    row.detail = { ...seen, agents: agentsOf(runs), procs: [] };
   }
   return row;
 }
@@ -418,7 +455,7 @@ export function collectActivity({
         model: null, modelName: null, effort: null, context: null, usage: null,
         cpu: 0, cpuPct: null, rssMb: 0, procs: 0,
       };
-      if (detail) row.detail = { prompt: null, reply: null, recent: [], procs: [] };
+      if (detail) row.detail = { prompt: null, reply: null, recent: [], agents: [], procs: [] };
       rows.push(row);
       rootOf.set(p.pid, row);
     }

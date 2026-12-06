@@ -156,6 +156,24 @@ test('the Swift Session decodes waitingFor as an optional string', () => {
   assert.match(readFileSync(join(ROOT, 'src', 'agent-activity.js'), 'utf8'), /waitingFor:/);
 });
 
+// With --detail the CLI writes one object per running subagent under detail.agents (agentsOf in src/agent-activity.js).
+// The app decodes the list as an optional, so a snapshot from an older CLI still decodes, and its AgentRun has to name
+// every key the CLI writes: a key renamed on one side only would show as an empty line, not as an error.
+test('the Swift AgentRun decodes every key the CLI writes for a subagent, and Detail.agents is optional', () => {
+  const src = readFileSync(BAR_SOURCE, 'utf8');
+  const detail = src.match(/struct Detail: Decodable \{([^\n]*)\}/);
+  assert.ok(detail, 'struct Detail is in the source');
+  assert.match(detail[1], /\blet agents: \[AgentRun\]\?/, 'Detail must carry agents: [AgentRun]? so an older snapshot decodes');
+  const run = src.match(/struct AgentRun: Decodable[^{]*\{([\s\S]*?)\n\}/);
+  assert.ok(run, 'struct AgentRun is in the source');
+  const cli = readFileSync(join(ROOT, 'src', 'agent-activity.js'), 'utf8');
+  const item = cli.match(/function agentsOf\(runs\) \{[\s\S]*?return \{([\s\S]*?)\n {4}\};/);
+  assert.ok(item, 'agentsOf builds the object in src/agent-activity.js');
+  const keys = [...item[1].matchAll(/^\s*([A-Za-z]+)[,:]/gm)].map((m) => m[1]);
+  assert.deepEqual(keys, ['id', 'type', 'description', 'model', 'modelName', 'startedAt', 'lastAt', 'prompt', 'reply', 'recent']);
+  for (const key of keys) assert.match(run[1], new RegExp(`\\blet ${key}: `), `AgentRun must decode ${key}`);
+});
+
 test('barPaths puts the binary under the build id and the state files in the data directory', () => {
   const p = barPaths({ dataDir: '/home/me/data', version: '1.2.3' });
   assert.equal(p.dir, join('/home/me/data', 'bar'));

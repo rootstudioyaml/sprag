@@ -18,7 +18,7 @@ import { encodeProjectDir } from '../src/commands/panel.js';
 import { peekCached } from '../src/session-cache.js';
 import { windowLabel } from '../src/window-labels.js';
 import { estimateCost } from '../src/cost.js';
-import { toolTarget, sessionDetail, sessionTitleHints } from '../src/agent-detail.js';
+import { toolTarget, sessionDetail, sessionTitleHints, subagentDetail } from '../src/agent-detail.js';
 import { collectSettings } from '../src/bar-settings.js';
 import { collectRules } from '../src/bar-rules.js';
 import { currentWarnings, QUIET_CHIPS } from '../src/agent-warnings.js';
@@ -1533,12 +1533,13 @@ test('collectActivity with detail adds prompt, reply, recent and procs to every 
   const plain = collect(t, { claudeDir, ps: () => table });
   assert.ok(plain.sessions.every((r) => !('detail' in r)));
   const snap = collect(t, { claudeDir, ps: () => table, detail: true });
-  assert.ok(snap.sessions.every((r) => Object.keys(r.detail).join() === 'prompt,reply,recent,procs'));
+  assert.ok(snap.sessions.every((r) => Object.keys(r.detail).join() === 'prompt,reply,recent,agents,procs'));
   const row = snap.sessions.find((r) => r.pid === 100);
   assert.deepEqual(row.detail.prompt, { text: 'please build the thing', at: NOW });
   assert.deepEqual(row.detail.reply, { text: 'building it now', at: NOW });
   assert.deepEqual(row.detail.recent, [{ at: NOW, tool: 'Bash', target: 'Run build', pending: true }]);
   // Heaviest first (CPU, then memory, then pid), five at most, the root left out, .exe dropped, CPU as a share of 4 cores.
+  assert.deepEqual(row.detail.agents, []);
   assert.deepEqual(row.detail.procs, [
     { pid: 104, name: 'rg', cpuPct: 10, rssMb: 1 },
     { pid: 102, name: 'node', cpuPct: 2, rssMb: 4 },
@@ -1548,12 +1549,162 @@ test('collectActivity with detail adds prompt, reply, recent and procs to every 
   ]);
   // A Claude row without a transcript and a Codex row get the empty shape with their own processes.
   const idle = snap.sessions.find((r) => r.pid === 150);
-  assert.deepEqual(idle.detail, { prompt: null, reply: null, recent: [], procs: [] });
+  assert.deepEqual(idle.detail, { prompt: null, reply: null, recent: [], agents: [], procs: [] });
   const codex = snap.sessions.find((r) => r.agent === 'codex');
-  assert.deepEqual(codex.detail, { prompt: null, reply: null, recent: [], procs: [{ pid: 401, name: 'codex', cpuPct: 1, rssMb: 10 }] });
+  assert.deepEqual(codex.detail, { prompt: null, reply: null, recent: [], agents: [], procs: [{ pid: 401, name: 'codex', cpuPct: 1, rssMb: 10 }] });
   // No process table: the shape stays and procs is empty.
   const blind = collect(t, { claudeDir, ps: () => null, isAlive: () => true, detail: true });
   assert.ok(blind.sessions.every((r) => Array.isArray(r.detail.procs) && r.detail.procs.length === 0));
+});
+
+// ---------------------------------------------------------------- subagents
+
+const agentLine = (type, extra = {}) => JSON.stringify({ type, ...extra });
+const asModel = (model, content, at = NOW) => JSON.stringify({ type: 'assistant', timestamp: NOW_ISO(at), message: { model, content } });
+
+function agentFile(t, lines) {
+  const file = join(tmp(t), 'agent-x.jsonl');
+  writeFileSync(file, lines.join('\n') + '\n');
+  return file;
+}
+
+test('subagentDetail returns the first record as the task, the newest reply, the last 12 calls and the newest real model', (t) => {
+  const calls = Array.from({ length: 14 }, (_, i) => [call(`c${i}`, 'Bash', { description: `step ${i}` }, NOW + i), done(`c${i}`, NOW + i)]).flat();
+  const file = agentFile(t, [
+    typed('Find every caller of foo', NOW - 3000, { isSidechain: true }),
+    asModel('claude-sonnet-5-5', [{ type: 'text', text: 'looking' }], NOW - 2000),
+    agentLine('api-request', { pad: 'p'.repeat(5000), message: { model: 'ignored-model', content: [{ type: 'text', text: 'ignored' }] } }),
+    ...calls.slice(0, -1),
+    call('last', 'Read', { file_path: '/home/me/proj/a.js' }, NOW + 50),
+    asModel('<synthetic>', [{ type: 'text', text: 'No response requested.' }], NOW + 60),
+    said('all done here', NOW + 70),
+  ]);
+  const d = subagentDetail({ transcript: file });
+  assert.deepEqual(d.prompt, { text: 'Find every caller of foo', at: NOW - 3000 });
+  assert.equal(d.startedAt, NOW - 3000);
+  assert.equal(d.reply.text, 'all done here');
+  assert.equal(d.model, 'claude-sonnet-5-5');
+  assert.equal(d.recent.length, 12);
+  assert.deepEqual(d.recent.at(-1), { at: NOW + 50, tool: 'Read', target: 'a.js', pending: true });
+  assert.ok(d.recent.slice(0, -1).every((c) => c.pending === (c.target === 'step 13')));
+});
+
+test('subagentDetail skips api-request lines and is not fooled by their content', (t) => {
+  const d = subagentDetail({ transcript: agentFile(t, [
+    typed('the task', NOW - 10),
+    said('real reply', NOW - 5),
+    agentLine('api-request', { message: { content: [{ type: 'text', text: 'request log text' }] } }),
+  ]) });
+  assert.equal(d.reply.text, 'real reply');
+});
+
+test('subagentDetail has no task when the first line does not end within headBytes, and a model-less run has model null', (t) => {
+  const file = agentFile(t, [typed('x'.repeat(3000), NOW), said('reply', NOW)]);
+  const cut = subagentDetail({ transcript: file, headBytes: 1000 });
+  assert.equal(cut.prompt, null);
+  assert.equal(cut.startedAt, null);
+  assert.equal(cut.reply.text, 'reply');
+  assert.equal(cut.model, null);
+  const whole = subagentDetail({ transcript: file, headBytes: 4000 });
+  assert.equal(whole.prompt.text.length, 400 + 1);
+  // A one-line file shorter than headBytes has its whole content as the first record.
+  const one = join(tmp(t), 'one.jsonl');
+  writeFileSync(one, typed('only line', NOW));
+  assert.deepEqual(subagentDetail({ transcript: one }).prompt, { text: 'only line', at: NOW });
+});
+
+test('subagentDetail reads a first record without a timestamp or a typed text as no start, and drops the cut line of a short tail', (t) => {
+  const noStamp = subagentDetail({ transcript: agentFile(t, [JSON.stringify({ type: 'user', message: { content: 'hello' } })]) });
+  assert.deepEqual(noStamp.prompt, { text: 'hello', at: null });
+  assert.equal(noStamp.startedAt, null);
+  const wrapped = subagentDetail({ transcript: agentFile(t, [typed('<system-reminder>only a wrapper</system-reminder>', NOW)]) });
+  assert.equal(wrapped.prompt, null);
+  assert.equal(wrapped.startedAt, NOW);
+  const file = agentFile(t, [typed('the task', NOW), said('old reply', NOW), said('new reply', NOW)]);
+  const d = subagentDetail({ transcript: file, tailBytes: 150 });
+  assert.equal(d.reply.text, 'new reply');
+  assert.equal(d.prompt.text, 'the task');
+});
+
+test('subagentDetail never throws on a missing, empty or garbage file', (t) => {
+  const empty = { prompt: null, reply: null, recent: [], model: null, startedAt: null };
+  const dir = tmp(t);
+  writeFileSync(join(dir, 'empty.jsonl'), '');
+  writeFileSync(join(dir, 'garbage.jsonl'), 'not json\n{"type":\n\u0000\u0001\n');
+  for (const transcript of [undefined, null, '', 5, join(dir, 'missing.jsonl'), dir, join(dir, 'empty.jsonl')]) {
+    assert.deepEqual(subagentDetail({ transcript }), empty, String(transcript));
+  }
+  assert.deepEqual(subagentDetail({ transcript: join(dir, 'garbage.jsonl') }), empty);
+  assert.deepEqual(subagentDetail(), empty);
+});
+
+/** A session with one transcript and the given subagent runs: { id, ageMs, lines, meta }. */
+function sessionWithAgents(t, runs) {
+  const claudeDir = tmp(t);
+  writeSession(claudeDir, 100, { status: 'busy' });
+  const file = writeTranscript(claudeDir, 'sid-100', [use('t1', 'Task')]);
+  const sub = join(file.slice(0, -'.jsonl'.length), 'subagents');
+  mkdirSync(sub, { recursive: true });
+  for (const r of runs) {
+    const f = join(sub, `agent-${r.id}.jsonl`);
+    writeFileSync(f, (r.lines ?? ['{}']).join('\n') + '\n');
+    const at = new Date(NOW - r.ageMs);
+    utimesSync(f, at, at);
+    if (r.meta !== null) writeFileSync(join(sub, `agent-${r.id}.meta.json`), JSON.stringify(r.meta ?? {}));
+  }
+  return claudeDir;
+}
+
+test('collectActivity counts a subagent silent for 5 minutes, with and without detail', (t) => {
+  const claudeDir = sessionWithAgents(t, [
+    { id: 'quiet', ageMs: 5 * MIN }, { id: 'gone', ageMs: 11 * MIN }, { id: 'done', ageMs: 1000, meta: { finished: true } },
+    { id: 'stopped', ageMs: 1000, lines: [typed('task'), typed('[Request interrupted by user]')] },
+  ]);
+  const ps = () => parsePs(PS_TEXT);
+  assert.equal(collect(t, { claudeDir, ps }).sessions[0].subagents, 1);
+  assert.equal(collect(t, { claudeDir, ps }).totals.subagents, 1);
+  const withDetail = collect(t, { claudeDir, ps, detail: true });
+  assert.equal(withDetail.sessions[0].subagents, 1);
+  assert.deepEqual(withDetail.sessions[0].detail.agents.map((a) => a.id), ['quiet']);
+});
+
+test('collectActivity detail.agents carries the documented keys, sorted by start with unknown starts last, capped at 8', (t) => {
+  const run = (id, ageMs, startAt, extra = {}) => ({
+    id, ageMs,
+    lines: [startAt === null ? JSON.stringify({ type: 'user', message: { content: `task ${id}` } }) : typed(`task ${id}`, startAt), asModel('claude-opus-5-5', [{ type: 'text', text: `reply ${id}` }], NOW), call(`k${id}`, 'Grep', { pattern: 'foo' }, NOW)],
+    ...extra,
+  });
+  const claudeDir = sessionWithAgents(t, [
+    run('late', 1000, NOW - 1000, { meta: { agentType: 'x'.repeat(50), description: `  Look   at\nthings ${'d'.repeat(100)}` } }),
+    run('early', 2000, NOW - 9000, { meta: { agentType: 't1-worker', description: 'Early one' } }),
+    run('none', 500, null, { meta: null }),
+    run('tie-b', 3000, NOW - 5000),
+    run('tie-a', 4000, NOW - 5000),
+  ]);
+  const snap = collect(t, { claudeDir, ps: () => parsePs(PS_TEXT), detail: true });
+  const agents = snap.sessions[0].detail.agents;
+  assert.deepEqual(agents.map((a) => a.id), ['early', 'tie-a', 'tie-b', 'late', 'none']);
+  assert.ok(agents.every((a) => Object.keys(a).join() === 'id,type,description,model,modelName,startedAt,lastAt,prompt,reply,recent'));
+  const early = agents[0];
+  assert.deepEqual(
+    { ...early, recent: undefined },
+    {
+      id: 'early', type: 't1-worker', description: 'Early one', model: 'claude-opus-5-5', modelName: 'Opus 5.5',
+      startedAt: NOW - 9000, lastAt: NOW - 2000, prompt: { text: 'task early', at: NOW - 9000 }, reply: { text: 'reply early', at: NOW }, recent: undefined,
+    },
+  );
+  assert.deepEqual(early.recent, [{ at: NOW, tool: 'Grep', target: 'foo', pending: true }]);
+  const late = agents.find((a) => a.id === 'late');
+  assert.equal(late.type.length, 41);
+  assert.equal(late.description, `Look at things ${'d'.repeat(65)}…`);
+  const none = agents.find((a) => a.id === 'none');
+  assert.deepEqual([none.type, none.description, none.startedAt], [null, null, null]);
+
+  const many = sessionWithAgents(t, Array.from({ length: 11 }, (_, i) => run(`m${String(i).padStart(2, '0')}`, 1000 + i * 100, NOW - 20_000 + i * 1000)));
+  const capped = collect(t, { claudeDir: many, ps: () => parsePs(PS_TEXT), detail: true }).sessions[0];
+  assert.equal(capped.subagents, 11);
+  // The eight newest written are listed, then ordered by start.
+  assert.deepEqual(capped.detail.agents.map((a) => a.id), Array.from({ length: 8 }, (_, i) => `m${String(i).padStart(2, '0')}`));
 });
 
 test('run --json --detail asks for detail, plain --json asks for nothing, and --detail alone is a usage error', async () => {

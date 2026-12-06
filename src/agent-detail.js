@@ -32,7 +32,7 @@ const WRAPPER_TAGS = [
 const WRAPPER_RE = new RegExp(`<(${WRAPPER_TAGS.join('|')})(?:\\s[^>]*)?>[\\s\\S]*?</\\1>`, 'g');
 
 /** Collapse whitespace runs and cut to `max` code points, ending a cut text with `…`. */
-function tidy(text, max) {
+export function tidy(text, max) {
   const flat = String(text).replace(/\s+/g, ' ').trim();
   const chars = Array.from(flat);
   return chars.length > max ? `${chars.slice(0, max).join('')}…` : flat;
@@ -297,6 +297,77 @@ export function sessionDetail({
       if (!prompt && resumable) prompt = known.prompt ?? null;
     }
     return { prompt, reply: newestReply(entries), recent: recentCalls(entries), size };
+  } catch {
+    return empty;
+  } finally {
+    if (fd !== undefined) {
+      try { closeSync(fd); } catch { /* nothing to release */ }
+    }
+  }
+}
+
+/** Bytes read from the start of a subagent transcript for its first record, the task it was given. */
+const AGENT_HEAD = 64 * 1024;
+/**
+ * Tail read for a subagent's reply and tool calls. Measured 2026-12-06 on the 150
+ * newest subagent transcripts: a 256 KiB tail held a median of 5 tool calls and a
+ * 64 KiB tail 1, because hook attachment records sit between the calls.
+ */
+const AGENT_TAIL = 512 * 1024;
+
+/**
+ * What a subagent run was asked to do and is doing: the first record of its own
+ * transcript (the task), the newest text reply, the last 12 tool calls and the
+ * model of its newest turn. Every line of a subagent transcript is its own, so
+ * `isSidechain` is not filtered here. Never throws.
+ *
+ * @returns {{ prompt: { text: string, at: number|null }|null, reply: { text: string, at: number|null }|null,
+ *             recent: Array<{ at: number|null, tool: string, target: string, pending: boolean }>,
+ *             model: string|null, startedAt: number|null }}
+ */
+export function subagentDetail({ transcript, tailBytes = AGENT_TAIL, headBytes = AGENT_HEAD } = {}) {
+  const empty = { prompt: null, reply: null, recent: [], model: null, startedAt: null };
+  if (typeof transcript !== 'string' || transcript === '') return empty;
+  let fd;
+  try {
+    fd = openSync(transcript, 'r');
+    const size = fstatSync(fd).size;
+    if (size <= 0) return empty;
+    const out = { ...empty };
+
+    const head = readRange(fd, 0, Math.min(size, headBytes));
+    const nl = head.indexOf(0x0a);
+    // A first line that does not end inside what was read is cut: there is no first record.
+    if (nl !== -1 || head.length >= size) {
+      try {
+        const entry = JSON.parse(head.toString('utf8', 0, nl === -1 ? head.length : nl));
+        if (entry && typeof entry === 'object') {
+          out.startedAt = atOf(entry);
+          const text = promptOf(entry);
+          out.prompt = text === null ? null : { text, at: out.startedAt };
+        }
+      } catch { /* a first line that is not JSON */ }
+    }
+
+    const tailStart = Math.max(0, size - tailBytes);
+    const lines = readRange(fd, tailStart, size - tailStart).toString('utf8').split('\n');
+    if (tailStart > 0) lines.shift();
+    const entries = [];
+    for (const line of lines) {
+      // Request logs are the largest records and say nothing about the run's own turns.
+      if (!line || line.startsWith('{"type":"api-request')) continue;
+      try {
+        const entry = JSON.parse(line);
+        if (entry && typeof entry === 'object') entries.push(entry);
+      } catch { /* partial or foreign line */ }
+    }
+    out.reply = newestReply(entries);
+    out.recent = recentCalls(entries);
+    for (let i = entries.length - 1; i >= 0; i--) {
+      const model = entries[i].type === 'assistant' ? entries[i].message?.model : null;
+      if (typeof model === 'string' && model !== '' && model !== '<synthetic>') { out.model = model; break; }
+    }
+    return out;
   } catch {
     return empty;
   } finally {

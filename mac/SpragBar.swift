@@ -28,7 +28,20 @@ struct SUsage: Decodable { let tokens: Tok; let requests: Double?; let costUsd: 
 struct DetailText: Decodable { let text: String; let at: Double? }
 struct ToolCall: Decodable { let at: Double?; let tool: String; let target: String?; let pending: Bool? }
 struct ProcItem: Decodable { let pid: Int; let name: String; let cpuPct: Double?; let rssMb: Double? }
-struct Detail: Decodable { let prompt: DetailText?; let reply: DetailText?; let recent: [ToolCall]?; let procs: [ProcItem]? }
+struct Detail: Decodable { let prompt: DetailText?; let reply: DetailText?; let recent: [ToolCall]?; let procs: [ProcItem]?; let agents: [AgentRun]? }
+/** One running subagent of a session, from `detail.agents`. Every field but the id is optional so a field the CLI drops still decodes. */
+struct AgentRun: Decodable, Identifiable {
+    let id: String; let type: String?; let description: String?; let model: String?; let modelName: String?
+    let startedAt: Double?; let lastAt: Double?; let prompt: DetailText?; let reply: DetailText?; let recent: [ToolCall]?
+    /** What a line calls the subagent: the task it was given, else its kind, else just that it is one. */
+    var label: String {
+        if let d = description, !d.isEmpty { return d }
+        if let t = type, !t.isEmpty { return t }
+        return "서브에이전트"
+    }
+    /** The tool call it is waiting on, if any: the last one still in flight. */
+    var pending: ToolCall? { recent?.last { $0.pending == true } }
+}
 struct Session: Decodable, Identifiable {
     let cwd: String?; let detail: Detail?
     let agent: String; let pid: Int; let name: String?; let project: String?; let sessionId: String?
@@ -844,6 +857,11 @@ final class Model: ObservableObject {
     func memOf(_ s: Session) -> Double { if let u = usage[s.pid], u.tree.n > 0 { return u.tree.mem + u.detached.mem }; return middle { $0.mem[s.pid] } ?? (s.rssMb ?? 0) }
     func share(_ agent: String?) -> Double { (snap?.sessions ?? []).filter { agent == nil || $0.agent == agent }.reduce(0) { $0 + cpuOf($1) } }
     func mem(_ agent: String?) -> Double { (snap?.sessions ?? []).filter { agent == nil || $0.agent == agent }.reduce(0) { $0 + memOf($1) } }
+    /**
+     * The last reading of each subagent by id, kept after it ends so an open page still has what it showed.
+     * Not published: the snapshot that fills it already redraws the views.
+     */
+    private(set) var agentSeen: [String: AgentRun] = [:]
     /** One poll of the CLI. plain: without --detail, for the retry right after a detail call failed. */
     func refresh(plain: Bool = false) {
         if running { return }  // the previous child has not returned: never stack a second one on it
@@ -880,6 +898,10 @@ final class Model: ObservableObject {
                     let mem = Dictionary(s.sessions.map { ($0.pid, $0.rssMb ?? 0) }, uniquingKeysWith: { a, _ in a })
                     self.readings.append(Reading(at: Date().timeIntervalSince1970, cpu: cpu, mem: mem)); if self.readings.count > 8 { self.readings.removeFirst() }
                     self.snap = s; self.failure = nil
+                    // Remember every subagent seen. Past 48 only the ones still running stay, so the store cannot grow without end.
+                    let runs = s.sessions.flatMap { $0.detail?.agents ?? [] }
+                    for a in runs { self.agentSeen[a.id] = a }
+                    if self.agentSeen.count > 48 { let ids = Set(runs.map { $0.id }); self.agentSeen = self.agentSeen.filter { ids.contains($0.key) } }
                     if TRACE {
                         let rows = s.sessions.map { "\($0.pid):\(String(format: "%.1f", Model.raw($0)))/\(Int($0.rssMb ?? 0))>\(String(format: "%.1f", self.cpuOf($0)))/\(Int(self.memOf($0)))" }.joined(separator: " ")
                         print("POLL raw \(String(format: "%.1f", s.sessions.reduce(0) { $0 + Model.raw($1) }))% \(Int(s.sessions.reduce(0) { $0 + ($1.rssMb ?? 0) }))MB | shown \(String(format: "%.1f", self.share(nil)))% \(Int(self.mem(nil)))MB | order \(s.sessions.map { String($0.pid) }.joined(separator: ",")) | \(rows)"); fflush(stdout)
@@ -1773,6 +1795,12 @@ func stateColor(_ s: Session) -> Color {
     if needsUser(s) { return Color(red: 0.98, green: 0.70, blue: 0.10) }
     switch s.state { case "busy", "shell": return Color(red: 0.05, green: 0.64, blue: 0.05); case "idle": return Color(white: 0.55); case "waiting": return Color(red: 0.98, green: 0.70, blue: 0.10); case nil: return Color(white: 0.4); default: return .yellow }
 }
+/** What a subagent does right now, as one symbol and one line: the tool call in flight, else that it is writing. */
+func agentDoing(_ a: AgentRun) -> (symbol: String, text: String) {
+    guard let p = a.pending else { return ("ellipsis.bubble.fill", "응답을 쓰는 중") }
+    let target = p.target ?? ""
+    return (toolSymbol(p.tool), target.isEmpty ? toolName(p.tool) : "\(toolName(p.tool)) \(target)")
+}
 func activity(_ s: Session, now: Double) -> String {
     var parts: [String] = []
     if let m = s.modelName { parts.append(s.effort.map { "\(m) \($0)" } ?? m) } else if let e = s.effort { parts.append("effort \(e)") }
@@ -2416,22 +2444,59 @@ struct ToolLine: View {
         }
     }
 }
+/** One running subagent: what it was asked to do, how long it has run and what it does now. The panel and the dashboard share it. */
+struct AgentLine: View {
+    let a: AgentRun; let now: Double; var primary: Color = .primary; var secondary: Color = .secondary
+    var body: some View {
+        let kind = [a.type ?? "", a.modelName ?? ""].filter { !$0.isEmpty }.joined(separator: ", ")
+        let tip = kind.isEmpty ? a.label : "\(a.label)\n\(kind)"
+        HStack(alignment: .top, spacing: 6) {
+            Image(systemName: "person.fill").font(.system(size: 9.5)).foregroundColor(secondary).frame(width: 12, height: 14, alignment: .top)
+            VStack(alignment: .leading, spacing: 2) {
+                HStack(spacing: 6) {
+                    Text(a.label).font(.system(size: 11.5, weight: .medium)).foregroundColor(primary).lineLimit(1).truncationMode(.tail)
+                    Spacer(minLength: 4)
+                    Text(sinceText(a.startedAt, now: now)).font(.system(size: 10)).foregroundColor(secondary).fixedSize()
+                }
+                Text(agentDoing(a).text).font(.system(size: 11)).foregroundColor(secondary).lineLimit(1).truncationMode(.tail)
+            }
+        }.help(tip)
+    }
+}
 /** What a session is working on: the request, the last reply, the recent tool calls and the heaviest child processes. */
 struct WorkSummary: View {
     let d: Detail?; let now: Double
     var textLines = 5; var calls = 8; var procs = 5; var off = false
+    var promptTitle = "요청"; var promptMissing = "최근 기록에서 요청을 찾지 못했습니다"
+    var more = 0                                // running subagents the CLI did not list
+    var pickAgent: ((AgentRun) -> Void)? = nil  // set where a subagent has a page to open
     func head(_ title: String, _ side: String = "") -> some View {
         HStack { Text(title).font(.system(size: 10.5, weight: .semibold)).foregroundColor(.secondary); Spacer(); Text(side).font(.system(size: 10)).foregroundColor(.secondary) }.padding(.top, 3)
+    }
+    /** The running subagents, each one press away from its page when the view can open one, then how many more run unlisted. */
+    @ViewBuilder func agentSection(_ runs: [AgentRun]) -> some View {
+        if !runs.isEmpty {
+            head("서브에이전트", "\(runs.count + more)개 실행 중")
+            ForEach(runs) { a in agentItem(a) }
+            if more > 0 { Text("외 \(more)개").font(.system(size: 11)).foregroundColor(.secondary) }
+        }
+    }
+    @ViewBuilder func agentItem(_ a: AgentRun) -> some View {
+        if let pick = pickAgent {
+            Pressable(radius: 6, action: { pick(a) }) { AgentLine(a: a, now: now).padding(.vertical, 3).padding(.horizontal, 4) }
+                .help("누르면 이 서브에이전트가 하는 일을 봅니다")
+        } else { AgentLine(a: a, now: now) }
     }
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
             if let d = d {
-                head("요청", agoText(d.prompt?.at, now: now))
-                Text(d.prompt?.text ?? "최근 기록에서 요청을 찾지 못했습니다").font(.system(size: 12)).foregroundColor(d.prompt == nil ? .secondary : .primary).lineLimit(textLines).fixedSize(horizontal: false, vertical: true)
+                head(promptTitle, agoText(d.prompt?.at, now: now))
+                Text(d.prompt?.text ?? promptMissing).font(.system(size: 12)).foregroundColor(d.prompt == nil ? .secondary : .primary).lineLimit(textLines).fixedSize(horizontal: false, vertical: true)
                 if let r = d.reply {
                     head("마지막 응답", agoText(r.at, now: now))
                     Text(r.text).font(.system(size: 11.5)).foregroundColor(.secondary).lineLimit(textLines).fixedSize(horizontal: false, vertical: true)
                 }
+                agentSection(d.agents ?? [])
                 let recent = Array((d.recent ?? []).suffix(calls).reversed())
                 if !recent.isEmpty {
                     head("최근 도구 호출")
@@ -2493,7 +2558,7 @@ struct SessionView: View {
                         Fact(label: "자원", value: s.cpu == nil ? "측정 못 함" : "CPU \(pct1(cpu)) (기기 전체 기준), 메모리 \(memText(mem)), 프로세스 \(s.procs ?? 0)개")
                         Fact(label: "PID", value: String(s.pid))
                         Divider().padding(.vertical, 2)
-                        WorkSummary(d: s.detail, now: now, off: off)
+                        WorkSummary(d: s.detail, now: now, off: off, more: max(0, s.subagents - (s.detail?.agents?.count ?? 0)))
                     }.padding(12).frame(maxWidth: .infinity, alignment: .leading)
                 }.background(CARD.fill(CARD_FILL)).overlay(CARD.stroke(Color.primary.opacity(0.10), lineWidth: 1))
             } else {
@@ -2662,6 +2727,7 @@ struct SessionTile: View {
     var work: [(name: String, w: Work)] = []
     var subs = 0, subsActive = 0    // sessions this one started, and how many of them are working
     var hasGpu = true               // false when the machine's GPU could not be read: its figure is "-"
+    var pickAgent: ((AgentRun) -> Void)? = nil   // opens a subagent's page; nil in a capture
     /** One line of "what is running now": a white symbol on a filled square, then the words. */
     func nowLine(_ symbol: String, _ fill: Color, _ text: String) -> some View {
         HStack(spacing: 6) {
@@ -2669,6 +2735,13 @@ struct SessionTile: View {
             Text(text).font(.system(size: 11.5)).foregroundColor(pal.text).lineLimit(1).truncationMode(.tail)
             Spacer(minLength: 0)
         }
+    }
+    /** One subagent as a "now" line. A button of its own when its page can be opened: it takes its clicks from the tile's Pressable. */
+    @ViewBuilder func agentRow(_ a: AgentRun, _ tint: Color) -> some View {
+        let line = nowLine("person.fill", tint, "\(a.label): \(agentDoing(a).text)")
+        if let pick = pickAgent {
+            Button(action: { pick(a) }) { line.contentShape(Rectangle()) }.buttonStyle(HoverStyle(radius: 5)).help("누르면 이 서브에이전트가 하는 일을 봅니다")
+        } else { line }
     }
     func mini<V: View>(_ label: String, _ value: String, compactions: Int? = nil, @ViewBuilder _ plot: () -> V) -> some View {
         VStack(alignment: .leading, spacing: 3) {
@@ -2693,9 +2766,17 @@ struct SessionTile: View {
         // Why it waits for the user, when it says: that line comes first and leaves room for one more.
         let reason = needsUser(s) ? waitingLabel(s) : nil
         let waitRow = reason != nil
-        let showSubs = subs > 0 && pending == nil && !waitRow
-        let showAgents = s.subagents > 0 && pending == nil && subs == 0 && !waitRow
-        let programs = waitRow ? (pending == nil ? 1 : 0) : (pending == nil && subs == 0 && s.subagents == 0 ? 2 : 1)
+        // Two rows of room. With no listed subagents this gives the same rows as before the list existed.
+        let runs: [AgentRun] = waitRow ? [] : (s.detail?.agents ?? [])
+        let agentCall = pending.map { $0.tool == "Agent" || $0.tool == "Task" } ?? false
+        // The call that started the subagents says the same as their own lines, so it gives way to them.
+        let showPending = pending != nil && !(agentCall && !runs.isEmpty)
+        let showSubs = subs > 0 && !showPending && !waitRow
+        let room = waitRow ? 0 : 2 - (showPending ? 1 : 0) - (showSubs ? 1 : 0)
+        let named = runs.count <= room ? runs.count : max(0, room - 1)
+        let countLine = !waitRow && (runs.isEmpty ? (s.subagents > 0 && pending == nil && subs == 0) : (runs.count > room && room >= 1))
+        let countText = named == 0 ? "서브에이전트 \(s.subagents)개 실행 중" : "서브에이전트 외 \(s.subagents - named)개"
+        let programs = waitRow ? (pending == nil ? 1 : 0) : max(0, room - named - (countLine ? 1 : 0))
         let quiet = pending == nil && work.isEmpty && subs == 0 && s.subagents == 0 && !waitRow
         let cpuText = s.cpu == nil && use == nil ? "-" : pct1(cpu)
         let memShown = s.cpu == nil && use == nil ? "-" : memText(mem)
@@ -2730,7 +2811,7 @@ struct SessionTile: View {
             // A resting session shows its last calls instead.
             VStack(alignment: .leading, spacing: 4) {
                 if let r = reason { nowLine("hand.raised.fill", pal.warning, r) }
-                if let p = pending {
+                if showPending, let p = pending {
                     HStack(spacing: 6) {
                         ToolIcon(c: p, tint: tint, pal: pal)
                         Text((p.target ?? "").isEmpty ? toolName(p.tool) : (p.target ?? "")).font(.system(size: 11.5)).foregroundColor(pal.text).lineLimit(1).truncationMode(.tail)
@@ -2745,7 +2826,8 @@ struct SessionTile: View {
                         Text("작업 중 \(subsActive)").font(.system(size: 11.5, weight: .medium)).monospacedDigit().foregroundColor(pal.text)
                     }
                 }
-                if showAgents { nowLine("person.2.fill", tint, "서브에이전트 \(s.subagents)개 실행 중") }
+                ForEach(Array(runs.prefix(named))) { a in agentRow(a, tint) }
+                if countLine { nowLine("person.2.fill", tint, countText) }
                 ForEach(Array(work.prefix(programs).enumerated()), id: \.offset) { _, it in
                     HStack(spacing: 6) {
                         Image(systemName: "gearshape.2.fill").font(.system(size: 10)).foregroundColor(.white).frame(width: 22, height: 22).background(RoundedRectangle(cornerRadius: 5).fill(tint))
@@ -2833,6 +2915,10 @@ struct DashboardView: View {
     var forcedDetail: Bool? = nil   // a capture says whether the machine detail is open; the window remembers it
     @AppStorage("dashMachineDetail") private var detail = false
     @State private var selected: Int?
+    /** A subagent picked for the inspector: its session and its id. */
+    struct AgentPick: Equatable { let pid: Int; let id: String }
+    // The subagent whose page the inspector shows; it counts only while its session is the selected one.
+    @State private var agentPick: AgentPick?
     @State private var hoverPid: Int?            // the session whose row in a largest-users list is under the pointer
     @State private var busyLeft: Set<String> = [] // leftover lines with an open connection: left unticked, something may be using them
     @State private var cleaning = false          // the leftover plate is showing its clean-up choices
@@ -2840,7 +2926,7 @@ struct DashboardView: View {
     @State private var cleanNote = ""
     @Environment(\.colorScheme) private var scheme
     private var showDetail: Bool { still ? (forcedDetail ?? false) : detail }
-    init(model: Model, ui: DashUI = DashUI(), still: Bool = false, preselect: Int? = nil, width: CGFloat = 1480, lit: Int? = nil, cleaning: Bool = false, detail: Bool? = nil) { self.model = model; self.ui = ui; self.still = still; self.stillWidth = width; self.lit = lit; self.forcedDetail = detail; if cleaning { let ids = model.leftoverItems.map { $0.id }.filter { !model.leftoverShared.contains($0) }; let busy = model.leftoverBusy(ids); _cleaning = State(initialValue: true); _busyLeft = State(initialValue: busy); _picked = State(initialValue: Set(ids.filter { !busy.contains($0) })) }; _selected = State(initialValue: preselect) }
+    init(model: Model, ui: DashUI = DashUI(), still: Bool = false, preselect: Int? = nil, agent: String? = nil, width: CGFloat = 1480, lit: Int? = nil, cleaning: Bool = false, detail: Bool? = nil) { self.model = model; self.ui = ui; self.still = still; self.stillWidth = width; self.lit = lit; self.forcedDetail = detail; if cleaning { let ids = model.leftoverItems.map { $0.id }.filter { !model.leftoverShared.contains($0) }; let busy = model.leftoverBusy(ids); _cleaning = State(initialValue: true); _busyLeft = State(initialValue: busy); _picked = State(initialValue: Set(ids.filter { !busy.contains($0) })) }; _selected = State(initialValue: preselect); if let p = preselect, let a = agent { _agentPick = State(initialValue: AgentPick(pid: p, id: a)) } }
     func key(_ c: Color, _ t: String, _ pal: Pal) -> some View { HStack(spacing: 3) { Circle().fill(c).frame(width: 6, height: 6); Text(t).font(.system(size: 10)).foregroundColor(pal.text2).lineLimit(1) } }
     func chip(_ symbol: String, _ color: Color, _ text: String, _ pal: Pal) -> some View {
         HStack(spacing: 4) { Image(systemName: symbol).font(.system(size: 10)).foregroundColor(color).frame(width: 13); Text(text).font(.system(size: 11, weight: .medium)).foregroundColor(pal.text) }.lineLimit(1).fixedSize()
@@ -3047,14 +3133,79 @@ struct DashboardView: View {
             TrendChart(title: "GPU", lines: [.init(id: "이 세션", values: h.map { $0.gpu * 100 }, color: tint, fill: true)], top: gpuTop, fmt: { pct1($0) }, span: span, pal: pal)
         }
     }
+    /** The inspector's "go to the session" button. A subagent's page uses it too: a subagent runs in its session's terminal. */
+    func jumpButton(_ s: Session, _ pal: Pal, help: String) -> some View {
+        Button(action: { jump(to: s) }) { HStack(spacing: 4) { Image(systemName: "arrow.up.forward.app"); Text("세션으로 이동") }.font(.system(size: 11.5, weight: .medium)).padding(.horizontal, 8).padding(.vertical, 4).background(RoundedRectangle(cornerRadius: 6).fill(pal.well)).contentShape(Rectangle()) }
+            .buttonStyle(HoverStyle(radius: 6)).help(help)
+    }
+    /** Closes the inspector, and with it any subagent page, so the next pick starts at its session. */
+    func closeButton(_ pal: Pal) -> some View {
+        Button(action: { selected = nil; agentPick = nil }) { Image(systemName: "xmark.circle.fill").font(.system(size: 15)).foregroundColor(pal.text2).contentShape(Rectangle()) }.buttonStyle(HoverStyle(radius: 10, grow: 4)).help("닫기")
+    }
+    /** The picked session in the right column: its own body, or one of its subagents' page when one was picked. */
     func inspector(_ s: Session, _ snap: Snapshot, _ pal: Pal) -> some View {
-        let body = VStack(alignment: .leading, spacing: 6) {
+        let pickId = agentPick.flatMap { $0.pid == s.pid ? $0.id : nil }
+        let body = Group { if let id = pickId { agentPage(s, id, snap, pal) } else { sessionInspector(s, snap, pal) } }
+        return Group { if still { body } else { ScrollView { body } } }.frame(width: 372).frame(maxHeight: still ? nil : .infinity, alignment: .top).background(pal.tile)
+    }
+    /** A subagent's page: what it was told, what it does now and what it called. Its terminal is its session's. */
+    func agentPage(_ s: Session, _ pickId: String, _ snap: Snapshot, _ pal: Pal) -> some View {
+        let live = s.detail?.agents?.first { $0.id == pickId }
+        let run = live ?? model.agentSeen[pickId]
+        // With no detail at all nothing is known, so the run is not called ended. The same when more subagents run than the
+        // CLI listed: this one may be among those left out.
+        let listed = s.detail?.agents?.count
+        let ended = live == nil && (listed.map { s.subagents <= $0 } ?? false)
+        return VStack(alignment: .leading, spacing: 6) {
+            agentHead(s, pal)
+            if let run = run { agentBody(run, ended: ended, snap, pal) } else { Text("이 서브에이전트의 기록이 없습니다").font(.system(size: 12)).foregroundColor(pal.text2) }
+        }.padding(14).frame(width: 372, alignment: .topLeading).foregroundColor(pal.text)
+    }
+    func agentHead(_ s: Session, _ pal: Pal) -> some View {
+        HStack(spacing: 7) {
+            Button(action: { agentPick = nil }) {
+                HStack(spacing: 4) { Image(systemName: "chevron.left"); Text(s.label).lineLimit(1).truncationMode(.tail) }.font(.system(size: 11.5, weight: .medium)).padding(.horizontal, 6).padding(.vertical, 4).contentShape(Rectangle())
+            }.buttonStyle(HoverStyle(radius: 6)).help("세션 상세로 돌아갑니다")
+            Spacer(minLength: 6)
+            jumpButton(s, pal, help: "서브에이전트는 이 세션의 터미널 안에서 돕니다. 그 터미널을 앞으로 가져옵니다")
+            closeButton(pal)
+        }
+    }
+    func agentState(_ run: AgentRun, ended: Bool, _ snap: Snapshot, _ pal: Pal) -> some View {
+        HStack(spacing: 6) {
+            if ended {
+                Image(systemName: "checkmark.circle").foregroundColor(pal.text2)
+                Text("끝났습니다").foregroundColor(pal.text2)
+            } else {
+                LiveDot(color: pal.state(.active))
+                Text("실행 중")
+                Text(sinceText(run.startedAt, now: snap.at)).foregroundColor(pal.text2)
+            }
+        }.font(.system(size: 12))
+    }
+    @ViewBuilder func agentBody(_ run: AgentRun, ended: Bool, _ snap: Snapshot, _ pal: Pal) -> some View {
+        Text(run.label).font(.system(size: 15, weight: .semibold)).lineLimit(2).truncationMode(.tail).multilineTextAlignment(.leading).fixedSize(horizontal: false, vertical: true)
+        agentState(run, ended: ended, snap, pal)
+        if !ended { Text(agentDoing(run).text).font(.system(size: 12)).fixedSize(horizontal: false, vertical: true) }
+        Divider().padding(.vertical, 2)
+        Group {
+            Fact(label: "종류", value: run.type ?? "알 수 없음")
+            Fact(label: "모델", value: run.modelName ?? run.model ?? "알 수 없음")
+            if run.startedAt != nil { Fact(label: "시작", value: agoText(run.startedAt, now: snap.at)) }
+            if run.lastAt != nil { Fact(label: "마지막 기록", value: agoText(run.lastAt, now: snap.at)) }
+        }
+        Divider().padding(.vertical, 2)
+        WorkSummary(d: Detail(prompt: run.prompt, reply: run.reply, recent: run.recent, procs: nil, agents: nil), now: snap.at, textLines: 12, calls: 12, procs: 0, promptTitle: "받은 지시", promptMissing: "받은 지시를 읽지 못했습니다")
+    }
+    /** The session's own body in the inspector: its figures, its work, its subagents and its trends. */
+    func sessionInspector(_ s: Session, _ snap: Snapshot, _ pal: Pal) -> some View {
+        let more = max(0, s.subagents - (s.detail?.agents?.count ?? 0))
+        return VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 7) {
                 Text(s.label).font(.system(size: 15, weight: .semibold)).lineLimit(2).truncationMode(.tail).multilineTextAlignment(.leading).fixedSize(horizontal: false, vertical: true)
                 Spacer(minLength: 6)
-                Button(action: { jump(to: s) }) { HStack(spacing: 4) { Image(systemName: "arrow.up.forward.app"); Text("세션으로 이동") }.font(.system(size: 11.5, weight: .medium)).padding(.horizontal, 8).padding(.vertical, 4).background(RoundedRectangle(cornerRadius: 6).fill(pal.well)).contentShape(Rectangle()) }
-                    .buttonStyle(HoverStyle(radius: 6)).help("이 세션이 열려 있는 터미널 앱을 앞으로 가져옵니다")
-                Button(action: { selected = nil }) { Image(systemName: "xmark.circle.fill").font(.system(size: 15)).foregroundColor(pal.text2).contentShape(Rectangle()) }.buttonStyle(HoverStyle(radius: 10, grow: 4)).help("닫기")
+                jumpButton(s, pal, help: "이 세션이 열려 있는 터미널 앱을 앞으로 가져옵니다")
+                closeButton(pal)
             }
             if let c = s.cwd { Text(c).font(.system(size: 10.5, design: .monospaced)).foregroundColor(pal.text2).lineLimit(1).truncationMode(.head) }
             Text(activity(s, now: snap.at)).font(.system(size: 12)).fixedSize(horizontal: false, vertical: true)
@@ -3071,11 +3222,10 @@ struct DashboardView: View {
             let onGpu = model.gpuUse.filter { $0.session == s.pid }
             if !onGpu.isEmpty { Fact(label: "GPU", value: "\(pct1(min(1, onGpu.reduce(0) { $0 + $1.share }) * 100)) (\(onGpu.prefix(3).map { "\($0.name) \(pct1($0.share * 100))" }.joined(separator: ", ")))") }
             Divider().padding(.vertical, 2)
-            WorkSummary(d: s.detail, now: snap.at, textLines: 12, calls: 12, procs: 5, off: model.detailOff)
+            WorkSummary(d: s.detail, now: snap.at, textLines: 12, calls: 12, procs: 5, off: model.detailOff, more: more, pickAgent: { agentPick = AgentPick(pid: s.pid, id: $0.id) })
             Divider().padding(.vertical, 2)
             sessionTrends(s, pal)
         }.padding(14).frame(width: 372, alignment: .topLeading).foregroundColor(pal.text)
-        return Group { if still { body } else { ScrollView { body } } }.frame(width: 372).frame(maxHeight: still ? nil : .infinity, alignment: .top).background(pal.tile)
     }
     struct Part: Identifiable { let id: String; let value: Double; let color: Color }
     struct Top: Identifiable {
@@ -3310,7 +3460,7 @@ struct DashboardView: View {
                                         SessionTile(s: s, cpu: model.cpuOf(s), mem: model.memOf(s), gpu: model.gpuBySession[s.pid] ?? 0, now: snap.at, selected: selected == s.pid, pal: pal,
                                                     use: model.usage[s.pid], phase: model.phase(s), work: model.working(s),
                                                     subs: subs.filter { model.parentSession[$0.pid] == s.pid }.count, subsActive: subs.filter { model.parentSession[$0.pid] == s.pid && model.phase($0) == .active }.count,
-                                                    hasGpu: model.gpu != nil)
+                                                    hasGpu: model.gpu != nil, pickAgent: openAgent(s))
                                     }
                                 }
                             }
@@ -3333,6 +3483,28 @@ struct DashboardView: View {
                 }
             }
             if model.leftover.n > 0 { leftoverPlate(pal) }
+        }
+    }
+    /** What a press on a subagent line in a tile does: pick its session and open the subagent's page. Nothing in a capture. */
+    func openAgent(_ s: Session) -> ((AgentRun) -> Void)? {
+        if still { return nil }
+        return { a in selected = s.pid; agentPick = AgentPick(pid: s.pid, id: a.id) }
+    }
+    /** A session's subagents in the wide "now" list: up to three, each opening its page, then how many more run. */
+    @ViewBuilder func agentLines(_ s: Session, _ runs: [AgentRun], _ snap: Snapshot, _ pal: Pal) -> some View {
+        if !runs.isEmpty {
+            let shown = min(3, runs.count)
+            ForEach(Array(runs.prefix(3))) { a in
+                Button(action: { selected = s.pid; agentPick = AgentPick(pid: s.pid, id: a.id) }) {
+                    AgentLine(a: a, now: snap.at, primary: pal.text, secondary: pal.text2).contentShape(Rectangle())
+                }.buttonStyle(HoverStyle(radius: 5)).help("누르면 이 서브에이전트가 하는 일을 봅니다")
+            }
+            if s.subagents > shown { Text("외 \(s.subagents - shown)개").font(.system(size: 11)).foregroundColor(pal.text2).padding(.leading, 18) }
+        } else if s.subagents > 0 {
+            HStack(spacing: 6) {
+                Image(systemName: "person.2.fill").font(.system(size: 9.5)).foregroundColor(pal.text2).frame(width: 12)
+                Text("서브에이전트 \(s.subagents)개 실행 중").font(.system(size: 11.5)).foregroundColor(pal.text)
+            }
         }
     }
     func stats(_ w: Work, _ pal: Pal) -> some View {
@@ -3361,6 +3533,9 @@ struct DashboardView: View {
         let ph = model.phase(s), tint = pal.state(ph), mark = stateMark(s)
         let byLoad = ph == .active && s.state != "busy" && s.state != "shell" && s.subagents == 0
         let pending = (s.detail?.recent ?? []).last { $0.pending == true }
+        let runs = s.detail?.agents ?? []
+        // The call that started the subagents gives way to their own lines, which say the same.
+        let hidePending = (pending.map { $0.tool == "Agent" || $0.tool == "Task" } ?? false) && !runs.isEmpty
         let name = Text(s.label).font(.system(size: 12.5, weight: .semibold)).foregroundColor(pal.text)
         let status = Text(byLoad ? "프로그램 실행 중" : "\(mark.label) \(sinceText(s.stateSince, now: snap.at))").font(.system(size: 11)).foregroundColor(pal.text2).lineLimit(1).fixedSize()
         // Narrow, with nothing to say on a line of its own: the context fill goes under the state instead.
@@ -3374,7 +3549,7 @@ struct DashboardView: View {
                 if ctxUnder { VStack(alignment: .trailing, spacing: 2) { status; if let p = s.context?.pct { ctxText(p, pal) } } } else { status }
             }
             if dense { doingLine(s, pending, pal) } else {
-                if let p = pending {
+                if let p = pending, !hidePending {
                     HStack(alignment: .top, spacing: 6) {
                         Image(systemName: toolSymbol(p.tool)).font(.system(size: 10)).foregroundColor(pal.text2).frame(width: 12, height: 14)
                         Text((p.target ?? "").isEmpty ? toolName(p.tool) : (p.target ?? "")).font(.system(size: 11.5)).foregroundColor(pal.text).lineLimit(2).fixedSize(horizontal: false, vertical: true)
@@ -3389,12 +3564,7 @@ struct DashboardView: View {
                         stats(it.w, pal).padding(.leading, 18)
                     }
                 }
-                if s.subagents > 0 {
-                    HStack(spacing: 6) {
-                        Image(systemName: "person.2.fill").font(.system(size: 9.5)).foregroundColor(pal.text2).frame(width: 12)
-                        Text("서브에이전트 \(s.subagents)개 실행 중").font(.system(size: 11.5)).foregroundColor(pal.text)
-                    }
-                }
+                agentLines(s, runs, snap, pal)
             }
             if !subs.isEmpty {
                 HStack(spacing: 6) {
@@ -3414,7 +3584,11 @@ struct DashboardView: View {
     func doingWhat(_ s: Session, _ pending: ToolCall?) -> (symbol: String, text: String)? {
         if needsUser(s), let r = waitingLabel(s) { return ("hand.raised.fill", r) }
         if let p = pending { return (toolSymbol(p.tool), (p.target ?? "").isEmpty ? toolName(p.tool) : (p.target ?? "")) }
-        if s.subagents > 0 { return ("person.2.fill", "서브에이전트 \(s.subagents)개 실행 중") }
+        if s.subagents > 0 {
+            // One subagent the CLI listed: say what it does rather than that it runs.
+            if s.subagents == 1, let runs = s.detail?.agents, runs.count == 1 { let a = runs[0]; return ("person.fill", "\(a.label): \(agentDoing(a).text)") }
+            return ("person.2.fill", "서브에이전트 \(s.subagents)개 실행 중")
+        }
         if let top = model.working(s, max: 1).first { return ("gearshape.2.fill", top.name) }
         return s.state == "busy" ? ("ellipsis.bubble.fill", "응답을 쓰는 중") : nil
     }
@@ -3611,9 +3785,13 @@ struct DashboardView: View {
     }
     var body: some View {
         if still { content(stillWidth) } else {
-            // Esc closes what is open: the clean-up choices first, else the picked session's detail.
+            // Esc closes what is open: the clean-up choices first, then an open subagent page, which goes back to its session,
+            // else the picked session's detail. A subagent pick left from another session is not on screen, so it does not count.
             GeometryReader { g in content(g.size.width) }.ignoresSafeArea()
-                .onChange(of: ui.escapeTick) { _ in if cleaning { cleaning = false } else { selected = nil } }
+                .onChange(of: ui.escapeTick) { _ in if cleaning { cleaning = false } else if agentPick != nil && agentPick?.pid == selected { agentPick = nil } else { selected = nil; agentPick = nil } }
+                // Picking another session, or closing this one, drops the subagent pick: coming back opens the session, not the
+                // page that was left open in it. A press on a subagent line sets both at once and keeps its pick.
+                .onChange(of: selected) { now in if agentPick?.pid != now { agentPick = nil } }
         }
     }
 }
@@ -4415,6 +4593,18 @@ func dashboardTest(_ prefix: String) {
         print("OTHER " + m.others.sorted { $0.cpu > $1.cpu }.prefix(5).map { "\($0.name) \(pct1($0.cpu * 100)) \(memText($0.mem))" }.joined(separator: " | "))
         print("GROUPS " + groupSessions(m.snap?.sessions ?? [], parents: m.parentSession).map { "\($0.name) x\($0.sessions.count)" }.joined(separator: " | ") + " | started by another session \(m.parentSession.count)")
         if let first = m.snap?.sessions.first { render(DashboardView(model: m, still: true, preselect: first.pid).frame(width: 1480), "\(prefix)-dashboard-open-dark.png") }
+        // Counts only: a subagent's description and prompt are the user's own words.
+        let withRuns = (m.snap?.sessions ?? []).filter { !($0.detail?.agents ?? []).isEmpty }
+        func agentCounts(_ s: Session) -> String {
+            let runs = s.detail?.agents ?? []
+            let inFlight = runs.reduce(0) { $0 + ($1.recent ?? []).filter { $0.pending == true }.count }
+            return "\(s.pid): listed \(runs.count) of \(s.subagents) pending \(inFlight)"
+        }
+        print("AGENTS sessions with runs \(withRuns.count) | " + withRuns.map(agentCounts).joined(separator: " | "))
+        if let s = withRuns.first, let a = s.detail?.agents?.first {
+            render(DashboardView(model: m, still: true, preselect: s.pid, agent: a.id).frame(width: 1480), "\(prefix)-dashboard-agent-dark.png")
+            render(DashboardView(model: m, still: true, preselect: s.pid, agent: a.id, width: 780).frame(width: 780), "\(prefix)-dashboard-medium-agent-dark.png")
+        }
         render(DashboardView(model: m, still: true, cleaning: true).frame(width: 1480), "\(prefix)-dashboard-clean-dark.png")
         print("DASHBOARD history samples \(m.samples.count) per-session \(m.hist.values.map { $0.count }.sorted())")
         if let v = main.dash?.contentView { liveShot(v, "\(prefix)-dashboard-live.png") }

@@ -8,14 +8,17 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, mkdirSync, rmSync, writeFileSync, utimesSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { runningSubagents, RUNNING_WINDOW_MS } from '../src/statusline-running.js';
+import { runningSubagents, workingSubagents, RUNNING_WINDOW_MS } from '../src/statusline-running.js';
 import { formatReport } from '../src/formatters/statusline.js';
 import { cellWidth } from '../src/cell-width.js';
 
 const plain = (t) => t.replace(/\x1b\[[0-9;]*[A-Za-z]/g, '');
 const NOW = Date.parse('2026-11-09T08:00:00Z');
 
-/** A session directory with the given subagent runs: { id, ageMs, finished, model }. */
+/**
+ * A session directory with the given subagent runs: { id, ageMs, finished, model }.
+ * `lines` replaces the transcript body and `meta` replaces the meta file (a string is written as is, null writes none).
+ */
 function fixture(runs) {
   const root = mkdtempSync(join(tmpdir(), 'sprag-running-'));
   const transcript = join(root, 'sess1.jsonl');
@@ -26,11 +29,13 @@ function fixture(runs) {
     const file = join(dir, `agent-${r.id}.jsonl`);
     const rec = (m) => JSON.stringify({ type: 'assistant', isSidechain: true, message: { role: 'assistant', model: m, content: [{ type: 'text', text: 'x' }] } });
     // The model sits behind a bulky record, as a real api-request record is.
-    writeFileSync(file, `${rec(r.model)}\n${JSON.stringify({ type: 'api-request', pad: 'p'.repeat(4000) })}\n`);
+    const body = r.lines ? `${r.lines.join('\n')}\n` : `${rec(r.model)}\n${JSON.stringify({ type: 'api-request', pad: 'p'.repeat(4000) })}\n`;
+    writeFileSync(file, body);
     const t = new Date(NOW - r.ageMs);
     utimesSync(file, t, t);
     const meta = { agentType: 't1-worker', ...(r.finished === undefined ? {} : { finished: r.finished }) };
-    writeFileSync(join(dir, `agent-${r.id}.meta.json`), JSON.stringify(meta));
+    if (r.meta === null) continue;
+    writeFileSync(join(dir, `agent-${r.id}.meta.json`), typeof r.meta === 'string' ? r.meta : JSON.stringify(r.meta ?? meta));
   }
   return { root, transcript };
 }
@@ -79,6 +84,107 @@ test('a missing meta file counts as running, and only the newest files are read 
     const r = runningSubagents(transcript, { now: NOW });
     assert.equal(r.count, 8);
     assert.deepEqual(r.families, [{ family: 'sonnet', runs: 5 }], 'models read for at most five files');
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+const user = (content) => JSON.stringify({ type: 'user', message: { role: 'user', content } });
+const asst = (text) => JSON.stringify({ type: 'assistant', message: { role: 'assistant', content: [{ type: 'text', text }] } });
+const MIN = 60_000;
+const ids = (runs) => runs.map((r) => r.id);
+
+test('workingSubagents keeps a run silent for 5 minutes, drops one older than 10 and drops a finished one', () => {
+  const { root, transcript } = fixture([
+    { id: 'quiet', ageMs: 5 * MIN },
+    { id: 'gone', ageMs: 11 * MIN },
+    { id: 'done', ageMs: 1_000, finished: true },
+    { id: 'edge', ageMs: RUNNING_WINDOW_MS },
+  ]);
+  try {
+    assert.deepEqual(ids(workingSubagents(transcript, { now: NOW })), ['quiet', 'edge']);
+    // The statusline chip counts the same runs.
+    assert.equal(runningSubagents(transcript, { now: NOW }).count, 2);
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+// The chip and the bar count by one rule. With a 30 s window the chip went out during every long tool call: measured
+// 2026-12-06, a working run is silent for longer than 30 s during 32% of its running time.
+test('the chip keeps a run that has been silent for minutes and drops one the user interrupted', () => {
+  const model = (m) => JSON.stringify({ type: 'assistant', message: { role: 'assistant', model: m, content: [{ type: 'text', text: 'x' }] } });
+  const { root, transcript } = fixture([
+    { id: 'testing', ageMs: 4 * MIN, model: 'claude-sonnet-5-5' },
+    { id: 'thinking', ageMs: 90_000, model: 'claude-opus-5-5' },
+    { id: 'stopped', ageMs: 1_000, lines: [model('claude-haiku-5-5'), user('[Request interrupted by user]')] },
+    { id: 'resumed', ageMs: 1_000, lines: [user('[Request interrupted by user]'), model('claude-haiku-5-5')] },
+  ]);
+  try {
+    const r = runningSubagents(transcript, { now: NOW });
+    assert.equal(r.count, 3);
+    assert.deepEqual(r.families, [{ family: 'haiku', runs: 1 }, { family: 'opus', runs: 1 }, { family: 'sonnet', runs: 1 }]);
+    assert.deepEqual(ids(workingSubagents(transcript, { now: NOW })), ['resumed', 'thinking', 'testing']);
+    // The window is still an argument: a caller that wants the old 30 s gets it.
+    assert.equal(runningSubagents(transcript, { now: NOW, windowMs: 30_000 }).count, 1);
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test('workingSubagents drops a run whose last user or assistant record is the interrupt marker', () => {
+  const marker = '[Request interrupted by user';
+  const { root, transcript } = fixture([
+    { id: 'str', ageMs: 1_000, lines: [asst('x'), user(`${marker}]`)] },
+    { id: 'list', ageMs: 1_000, lines: [asst('x'), user([{ type: 'text', text: `${marker}]` }])] },
+    { id: 'tooluse', ageMs: 1_000, lines: [asst('x'), user(`${marker} for tool use]`)] },
+    { id: 'trailing', ageMs: 1_000, lines: [asst('x'), user(`${marker}]`), JSON.stringify({ type: 'attachment', note: '"type":"user"' })] },
+    { id: 'later', ageMs: 1_000, lines: [asst('x'), user(`${marker}]`), user('carry on')] },
+    { id: 'reply', ageMs: 1_000, lines: [user(`${marker}]`), asst('back at it')] },
+    { id: 'plain', ageMs: 1_000, lines: [asst('x'), user('ordinary')] },
+    { id: 'garbage', ageMs: 1_000, lines: ['not json "type":"user"'] },
+    { id: 'empty', ageMs: 1_000, lines: [] },
+  ]);
+  try {
+    assert.deepEqual(ids(workingSubagents(transcript, { now: NOW })), ['empty', 'garbage', 'later', 'plain', 'reply']);
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test('workingSubagents finds the marker in the last 16 KiB of a long transcript and ignores a cut first line', () => {
+  const filler = JSON.stringify({ type: 'attachment', pad: 'p'.repeat(5000) });
+  const { root, transcript } = fixture([
+    // The marker is the last user record, behind more than 16 KiB of other records.
+    { id: 'long', ageMs: 1_000, lines: [asst('x'), user('[Request interrupted by user]'), filler, filler, filler, filler] },
+    // One user record bigger than the tail: the tail holds only the cut inside of it.
+    { id: 'huge', ageMs: 1_000, lines: [user(`[Request interrupted by user]${'z'.repeat(40_000)}`)] },
+  ]);
+  try {
+    assert.deepEqual(ids(workingSubagents(transcript, { now: NOW })), ['huge', 'long']);
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test('workingSubagents returns type and description from meta, null for a missing, blank or garbage meta', () => {
+  const { root, transcript } = fixture([
+    { id: 'a', ageMs: 1_000, meta: { agentType: '  t1-worker ', description: ' Find callers\n' } },
+    { id: 'b', ageMs: 2_000, meta: { agentType: 5, description: '   ' } },
+    { id: 'c', ageMs: 3_000, meta: '{not json' },
+    { id: 'd', ageMs: 4_000, meta: null },
+    { id: 'e', ageMs: 5_000, meta: 'null' },
+  ]);
+  try {
+    const runs = workingSubagents(transcript, { now: NOW });
+    assert.deepEqual(runs.map((r) => [r.id, r.type, r.description]), [
+      ['a', 't1-worker', 'Find callers'], ['b', null, null], ['c', null, null], ['d', null, null], ['e', null, null],
+    ]);
+    assert.equal(runs[0].file, join(root, 'sess1', 'subagents', 'agent-a.jsonl'));
+    assert.equal(runs[0].mtimeMs, NOW - 1_000);
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test('workingSubagents orders newest written first, ties by id, and gives [] without a usable path', () => {
+  const { root, transcript } = fixture([
+    { id: 'b', ageMs: 3_000 }, { id: 'a', ageMs: 3_000 }, { id: 'c', ageMs: 1_000 }, { id: 'd', ageMs: 9_000 },
+  ]);
+  try {
+    assert.deepEqual(ids(workingSubagents(transcript, { now: NOW })), ['c', 'a', 'b', 'd']);
+    assert.deepEqual(workingSubagents(join(root, 'other.jsonl'), { now: NOW }), []);
+    assert.deepEqual(workingSubagents(null), []);
+    assert.deepEqual(workingSubagents(undefined), []);
+    assert.deepEqual(workingSubagents('/x/not-a-transcript.txt'), []);
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
 
