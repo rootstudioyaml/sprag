@@ -48,7 +48,8 @@
  * mistaken for a run that never happened. `--dry-run` prints the summary instead.
  * The job runs at 06:00, 08:00, 10:00, 12:00 and 18:00, so a quiet summary goes out only on the
  * first quiet run of a day that has had no post yet (state `reportedOn`); a
- * failure is reported on every run.
+ * failure is reported on every run. Claude Code and pricing are checked on every
+ * run. Codex is checked once a day, on the first run (state `codexCheckedOn`).
  */
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
@@ -585,6 +586,21 @@ export function buildSummaryMessage({ date, results }) {
   return [head, ...results.map(summaryLine)].join('\n');
 }
 
+/**
+ * Products this run checks. Claude Code and pricing run every time. Codex runs
+ * once a day, on the first run that has not checked it yet (normally 06:00), as
+ * the maintainer asked on 2026-12-07. `codexCheckedOn` is written only after a
+ * Codex check that did not fail, so a failed morning check is retried by the
+ * next run. `--only` names one product and always runs it.
+ */
+export function productsForRun({ only = null, state = {}, today } = {}) {
+  if (only) return [only];
+  const products = ['claude'];
+  if (state.codexCheckedOn !== today) products.push('codex');
+  products.push('pricing');
+  return products;
+}
+
 /** YYYY-MM-DD in the machine's time zone, so a 06:00 KST run is dated today, not yesterday in UTC. */
 export function localDate(d = new Date()) {
   const pad = (n) => String(n).padStart(2, '0');
@@ -818,7 +834,7 @@ async function main(argv) {
   const state = readState();
   let contract = '';
   let slack = null;
-  const products = opts.only ? [opts.only] : ['claude', 'codex', 'pricing'];
+  const products = productsForRun({ only: opts.only, state, today: localDate() });
   const llmProducts = products.filter((p) => p !== 'pricing');
   try {
     if (!opts.noLlm && llmProducts.length) contract = readFileSync(CONTRACT_PATH, 'utf8');
@@ -834,6 +850,10 @@ async function main(argv) {
         ? await runPricing(opts, state, getSlack)
         : await runProduct(product, opts, state, contract, slack);
       results.push({ product, ...r });
+      if (product === 'codex' && !opts.dryRun) {
+        state.codexCheckedOn = localDate();
+        writeState(state);
+      }
     } catch (e) {
       results.push({ product, status: 'failed', error: e.message });
       console.error(`upstream-watch: ${PRODUCTS[product].name}: ${e.message}`);

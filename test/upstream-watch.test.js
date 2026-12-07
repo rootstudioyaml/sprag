@@ -7,7 +7,7 @@ import {
   capNewest, versionLabel, buildParentMessage, parseEnvFile, verdictLine,
   splitAnalysis, buildPosts,
   parseAnthropicPricing, parseOpenAIPricing, diffAnthropicPrices, diffOpenAIPrices, newModels, findingsDigest, buildPricingMessage,
-  needsSummary, buildSummaryMessage, localDate,
+  needsSummary, buildSummaryMessage, localDate, productsForRun,
   isThinReleaseBody, previousCodexVersion, withCommitSubjects,
 } from '../scripts/upstream-watch.mjs';
 
@@ -357,4 +357,12 @@ test('withCommitSubjects: appends subjects, drops the release heading, caps the 
   assert.equal(withCommitSubjects('body', []), 'body');
   const many = withCommitSubjects('b', Array.from({ length: 5 }, (_, i) => `c${i}`), 3);
   assert.ok(many.includes('- c2') && !many.includes('- c3') && many.includes('(and 2 more commits)'));
+});
+
+test('productsForRun: Codex is checked once a day, Claude Code and pricing every run', () => {
+  const today = '2026-12-07';
+  assert.deepEqual(productsForRun({ state: {}, today }), ['claude', 'codex', 'pricing']);
+  assert.deepEqual(productsForRun({ state: { codexCheckedOn: '2026-12-06' }, today }), ['claude', 'codex', 'pricing']);
+  assert.deepEqual(productsForRun({ state: { codexCheckedOn: today }, today }), ['claude', 'pricing']);
+  assert.deepEqual(productsForRun({ only: 'codex', state: { codexCheckedOn: today }, today }), ['codex']);
 });
