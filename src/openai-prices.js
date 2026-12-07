@@ -1,17 +1,19 @@
 // OpenAI list prices for Codex calls that go straight to OpenAI (ChatGPT/OpenAI login).
 // Source: https://developers.openai.com/api/docs/pricing , "Standard" tier, short-context
-// rates, checked 2026-11-07. Long-context surcharges are not modeled, so requests past the
+// rates, checked 2026-12-07. Long-context surcharges are not modeled, so requests past the
 // long-context threshold are under-priced. Calls through a LiteLLM gateway never use this table.
-export const OPENAI_PRICES_CHECKED_AT = Date.parse('2026-11-07T00:00:00Z');
+export const OPENAI_PRICES_CHECKED_AT = Date.parse('2026-12-07T00:00:00Z');
 
 // Per-1M-token numbers as listed on the page; null where the page shows "-".
 export const PER_MILLION = {
+  'gpt-6.2-astra': [8, 0.4, 10, 40],
+  'gpt-6.2-sol': [2, 0.1, 2.5, 10],
   'gpt-6-astra': [10, 1, 12.5, 50],
   'gpt-6.1-sol': [2, 0.1, 2.5, 10],
   'gpt-6.1-terra': [1, 0.05, 1.25, 5],
   'gpt-6-luna': [0.1, 0.01, 0.125, 0.5],
   'gpt-6-sol': [2, 0.2, 2.5, 10],
-  'gpt-5.6-sol': [4, 0.4, 5, 20],
+  'gpt-5.6-sol': [5, 0.5, 6.25, 30],
   'gpt-5.6-terra': [2, 0.2, 2.5, 12],
   'gpt-5.6-luna': [0.2, 0.02, 0.25, 1.2],
   'gpt-5.5': [5, 0.5, null, 30],

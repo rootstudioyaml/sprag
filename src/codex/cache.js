@@ -1,8 +1,10 @@
 // Minimum retention windows, not exact expiration timestamps. Gateway aliases
 // require a resolved deployment before applying a provider's documented policy.
 // https://developers.openai.com/api/docs/guides/prompt-caching#cache-lifetime
+// "GPT-5.6 and later" default to a 30-minute minimum; the list must track every
+// GPT-6.x model the pricing page shows with a "30m write" rate (6.1 and 6.2 included).
 export function codexCachePolicy(model) {
-  return /^gpt-(?:5\.6(?:-(?:sol|terra|luna))?|6-(?:astra|sol|luna))(?:-\d{4}-\d{2}-\d{2})?$/i.test(model || '') ? 1800 : null;
+  return /^gpt-(?:5\.6(?:-(?:sol|terra|luna))?|6-(?:astra|sol|luna)|6\.1-(?:sol|terra)|6\.2-(?:astra|sol))(?:-\d{4}-\d{2}-\d{2})?$/i.test(model || '') ? 1800 : null;
 }
 
 export function parseCodexCacheTtl(value) {

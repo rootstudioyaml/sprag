@@ -18,11 +18,15 @@ function home(t, toml) {
 }
 
 test('OpenAI list table carries per-token prices with null for missing rates', () => {
-  assert.equal(OPENAI_PRICES_CHECKED_AT, Date.parse('2026-11-07T00:00:00Z'));
+  assert.equal(OPENAI_PRICES_CHECKED_AT, Date.parse('2026-12-07T00:00:00Z'));
+  // gpt-5.6-sol went from $4/$20 (2026-11-07 page) to $5/$30 (2026-12-07 page).
+  assert.deepEqual(OPENAI_LIST_PRICES['gpt-5.6-sol'], { input: 5e-6, cacheRead: 5e-7, cacheWrite: 6.25e-6, output: 3e-5 });
+  assert.deepEqual(OPENAI_LIST_PRICES['gpt-6.2-astra'], { input: 8e-6, cacheRead: 4e-7, cacheWrite: 1e-5, output: 4e-5 });
+  assert.deepEqual(OPENAI_LIST_PRICES['gpt-6.2-sol'], { input: 2e-6, cacheRead: 1e-7, cacheWrite: 2.5e-6, output: 1e-5 });
   assert.deepEqual(OPENAI_LIST_PRICES['gpt-6-luna'], { input: 1e-7, cacheRead: 1e-8, cacheWrite: 1.25e-7, output: 5e-7 });
   assert.deepEqual(OPENAI_LIST_PRICES['gpt-5.4'], { input: 2.5e-6, cacheRead: 2.5e-7, cacheWrite: null, output: 1.5e-5 });
   assert.deepEqual(OPENAI_LIST_PRICES['gpt-5.5-pro'], { input: 3e-5, cacheRead: null, cacheWrite: null, output: 1.8e-4 });
-  assert.equal(Object.keys(OPENAI_LIST_PRICES).length, 21);
+  assert.equal(Object.keys(OPENAI_LIST_PRICES).length, 23);
   assert.deepEqual(OPENAI_LIST_PRICES['gpt-5-pro'], { input: 1.5e-5, cacheRead: null, cacheWrite: null, output: 1.2e-4 });
   assert.equal(OPENAI_LIST_PRICES['gpt-4o'], undefined);
 });
