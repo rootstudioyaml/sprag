@@ -1813,6 +1813,20 @@ func toolName(_ t: String) -> String { t.hasPrefix("mcp__") ? (t.components(sepa
  * the current work for the whole 50 seconds a Bash in front of it ran.
  */
 func inFlight(_ calls: [ToolCall]?) -> [ToolCall] { (calls ?? []).filter { $0.pending == true } }
+/**
+ * A session's newest reply as one line for a tile or a list row, nil when there is none to show. Without it a session that
+ * finished its turn read only as "waiting for input": whether it was done or had asked something took a click to find out.
+ * The CLI sends the reply flattened and cut at 400 characters, so this is its opening, without the Markdown marks that mean
+ * nothing on one line. A reply older than the newest request belongs to an earlier turn (this turn has written no text yet,
+ * or was stopped before it did), and is left out: it would read as the answer to a request it never saw.
+ */
+func replyLine(_ d: Detail?) -> String? {
+    guard let r = d?.reply else { return nil }
+    if let asked = d?.prompt?.at, let said = r.at, said < asked { return nil }
+    let unmarked = r.text.replacingOccurrences(of: "**", with: "").replacingOccurrences(of: "`", with: "")
+    let plain = unmarked.replacingOccurrences(of: "(^|\\s)#{1,6}\\s", with: "$1", options: .regularExpression).trimmingCharacters(in: .whitespaces)
+    return plain.isEmpty ? nil : plain
+}
 func stateColor(_ s: Session) -> Color {
     if needsUser(s) { return Color(red: 0.98, green: 0.70, blue: 0.10) }
     switch s.state { case "busy", "shell": return Color(red: 0.05, green: 0.64, blue: 0.05); case "idle": return Color(white: 0.55); case "waiting": return Color(red: 0.98, green: 0.70, blue: 0.10); case nil: return Color(white: 0.4); default: return .yellow }
@@ -2805,6 +2819,11 @@ struct SessionTile: View {
         let countText = named == 0 ? "서브에이전트 \(s.subagents)개 실행 중" : "서브에이전트 외 \(s.subagents - named)개"
         let programs = waitRow ? (pending == nil ? 1 : 0) : max(0, room - named - (countLine ? 1 : 0))
         let quiet = pending == nil && work.isEmpty && subs == 0 && s.subagents == 0 && !waitRow
+        // The opening of its newest reply: under a resting session's name it says how the turn ended, and a working session
+        // shows it when its two rows are not both taken.
+        let said = replyLine(s.detail)
+        let ownRows = (waitRow ? 1 : 0) + (showPending ? 1 : 0) + (showSubs ? 1 : 0)
+        let usedRows = ownRows + named + (countLine ? 1 : 0) + min(work.count, programs)
         let cpuText = s.cpu == nil && use == nil ? "-" : pct1(cpu)
         let memShown = s.cpu == nil && use == nil ? "-" : memText(mem)
         VStack(alignment: .leading, spacing: 10) {
@@ -2835,7 +2854,7 @@ struct SessionTile: View {
                 mini("GPU", hasGpu ? pct1(gpu * 100) : "-") { Meter(value: hasGpu ? gpu : 0, fill: tint).frame(maxHeight: .infinity, alignment: .center).help("막대는 GPU 시간에서 이 세션이 쓰는 몫입니다") }
             }
             // What is running now: why it waits for the user, the tool call in flight, its subagents and the heaviest programs.
-            // A resting session shows its last calls instead.
+            // A resting session shows how its last turn ended (the opening of its reply) and its last calls instead.
             VStack(alignment: .leading, spacing: 4) {
                 if let r = reason { nowLine("hand.raised.fill", pal.warning, r) }
                 if showPending, let p = pending {
@@ -2867,12 +2886,16 @@ struct SessionTile: View {
                 }
                 if quiet && phase == .active && s.state == "busy" {
                     nowLine("ellipsis.bubble.fill", tint, "응답을 쓰는 중")
+                    if let t = said { nowLine("text.bubble.fill", tint, t).help(t) }
                 } else if quiet {
+                    if let t = said { nowLine("text.bubble.fill", tint, t).help(t) }
                     HStack(spacing: 4) {
-                        if calls.isEmpty { Text(s.detail == nil ? " " : "최근 도구 호출 없음").font(.system(size: 10.5)).foregroundColor(pal.text2).frame(height: 22) }
+                        if calls.isEmpty && said == nil { Text(s.detail == nil ? " " : "최근 도구 호출 없음").font(.system(size: 10.5)).foregroundColor(pal.text2).frame(height: 22) }
                         ForEach(Array(calls.enumerated()), id: \.offset) { _, c in ToolIcon(c: c, tint: tint, pal: pal) }
                         Spacer(minLength: 0)
                     }
+                } else if usedRows < 2, let t = said {
+                    nowLine("text.bubble.fill", tint, t).help(t)
                 }
             }.frame(height: 48, alignment: .top)
             HStack(spacing: 12) {
@@ -3589,6 +3612,8 @@ struct DashboardView: View {
                 Spacer(minLength: 4)
                 if ctxUnder { VStack(alignment: .trailing, spacing: 2) { status; if let p = s.context?.pct { ctxText(p, pal) } } } else { status }
             }
+            // What it last said in this turn, between the request above and what it is doing below.
+            if let t = replyLine(s.detail) { saidLine(t, pal, lines: dense ? 1 : 2, muted: false) }
             if dense {
                 doingLine(s, own, pal)
                 if let w = subLine { whatLine(w, pal) }
@@ -3665,15 +3690,26 @@ struct DashboardView: View {
             Spacer(minLength: 4)
         }
     }
-    /** A session resting at its prompt: one quiet line. */
+    /** A session's newest reply as a row under its name: a speech mark, then the opening of the reply, cut at the end. */
+    func saidLine(_ text: String, _ pal: Pal, lines: Int, muted: Bool) -> some View {
+        HStack(alignment: .top, spacing: 6) {
+            Image(systemName: "text.bubble").font(.system(size: 10)).foregroundColor(pal.text2).frame(width: 12, height: 14)
+            Text(text).font(.system(size: 11.5)).foregroundColor(muted ? pal.text2 : pal.text).lineLimit(lines).truncationMode(.tail).multilineTextAlignment(.leading).fixedSize(horizontal: false, vertical: true)
+            Spacer(minLength: 4)
+        }.help(text)
+    }
+    /** A session resting at its prompt: its name, and under it how its last turn ended, in quiet colours. */
     func idleRow(_ s: Session, _ snap: Snapshot, _ pal: Pal, dense: Bool, pick: @escaping (Session) -> Void) -> some View {
         let name = Text(s.label).font(.system(size: 12)).foregroundColor(pal.text2)
         return Pressable(radius: 6, action: { pick(s) }) {
-            HStack(alignment: .top, spacing: 6) {
-                Image(systemName: "pause.circle").font(.system(size: 11)).foregroundColor(pal.text2).frame(width: 12)
-                name.lineLimit(2).truncationMode(.tail).multilineTextAlignment(.leading).fixedSize(horizontal: false, vertical: true)
-                Spacer(minLength: 4)
-                Text(sinceText(s.stateSince, now: snap.at)).font(.system(size: 10.5)).foregroundColor(pal.text2).fixedSize()
+            VStack(alignment: .leading, spacing: 4) {
+                HStack(alignment: .top, spacing: 6) {
+                    Image(systemName: "pause.circle").font(.system(size: 11)).foregroundColor(pal.text2).frame(width: 12)
+                    name.lineLimit(2).truncationMode(.tail).multilineTextAlignment(.leading).fixedSize(horizontal: false, vertical: true)
+                    Spacer(minLength: 4)
+                    Text(sinceText(s.stateSince, now: snap.at)).font(.system(size: 10.5)).foregroundColor(pal.text2).fixedSize()
+                }
+                if let t = replyLine(s.detail) { saidLine(t, pal, lines: dense ? 1 : 2, muted: true) }
             }.padding(.vertical, 5).padding(.horizontal, 10).frame(maxWidth: .infinity, alignment: .leading)
         }.help(dense ? "누르면 이 세션이 열려 있는 터미널로 갑니다" : "")
     }

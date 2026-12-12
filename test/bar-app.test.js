@@ -213,6 +213,19 @@ test('a plain poll that returns while detail is wanted asks for detail at once, 
   assert.ok(src.includes('if running { return }'), 'a request made while a call runs is still dropped, never stacked');
 });
 
+// A session that finished its turn read only as "waiting for input": whether it was done or had asked something took a
+// click on the session. The opening of its newest reply now sits under its name on the tile and in both lists. A reply
+// older than the newest request is from an earlier turn and must stay out, or it reads as the answer to a request it never
+// saw (checked 2026-12-12 with a replaced snapshot: a reply 45 seconds older than its request was not drawn).
+test('the dashboard shows the opening of a session reply on the tile and in the lists, and never one older than the request', () => {
+  const src = readFileSync(BAR_SOURCE, 'utf8');
+  const helper = src.match(/func replyLine\(_ d: Detail\?\) -> String\? \{([\s\S]*?)\n\}/);
+  assert.ok(helper, 'func replyLine is in the source');
+  assert.match(helper[1], /let asked = d\?\.prompt\?\.at, let said = r\.at, said < asked \{ return nil \}/, 'a reply from before the newest request is left out');
+  const uses = src.split('replyLine(s.detail)').length - 1;
+  assert.ok(uses >= 3, `the tile, the live row and the idle row each read it (found ${uses})`);
+});
+
 test('barPaths puts the binary under the build id and the state files in the data directory', () => {
   const p = barPaths({ dataDir: '/home/me/data', version: '1.2.3' });
   assert.equal(p.dir, join('/home/me/data', 'bar'));
