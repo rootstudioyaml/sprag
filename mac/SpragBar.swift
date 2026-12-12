@@ -951,6 +951,11 @@ final class Model: ObservableObject {
                     self.hist = self.hist.filter { k, _ in s.sessions.contains { $0.pid == k } }
                 }
                 self.onUpdate?()
+                // Detail became wanted while this plain call was in flight, and the request for it was dropped above because a
+                // call was running: ask for it now. Left to the next tick, a dashboard that had just opened showed no session's
+                // work for 4 seconds. Traced 2026-12-12, three runs of three: the window turns visible 0.2 to 0.8 seconds after
+                // a poll tick has started its plain call. One call at most follows, since that one is detailed.
+                if self.wantDetail && !self.detailOff && !detailed && !plain { self.refresh() }
             }
         }
     }

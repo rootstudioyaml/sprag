@@ -201,6 +201,18 @@ test('the Swift AgentRun decodes resumedAt and Detail decodes endedAgents as opt
   assert.match(run[1], /\blet resumedAt: Double\?/, 'AgentRun must carry resumedAt: Double? so an older snapshot decodes');
 });
 
+// refresh() drops a request made while a call is running, so that two children never stack. Opening the dashboard asks for
+// detail a moment after a poll tick has started its plain call (the window turns visible 0.2 to 0.8 seconds later, traced
+// 2026-12-12 on three runs of three), so that request was dropped and the dashboard showed no session's work until the
+// next tick, 4 seconds on. The plain call's own handler now asks again. It must not fire after a detailed call or after the
+// plain retry of a failed detail call: either would poll back to back for as long as detail is wanted.
+test('a plain poll that returns while detail is wanted asks for detail at once, and only then', () => {
+  const src = readFileSync(BAR_SOURCE, 'utf8');
+  assert.ok(src.includes('if self.wantDetail && !self.detailOff && !detailed && !plain { self.refresh() }'),
+    'the handler of a plain call must ask for detail when it became wanted meanwhile, and never after a detailed or retry call');
+  assert.ok(src.includes('if running { return }'), 'a request made while a call runs is still dropped, never stacked');
+});
+
 test('barPaths puts the binary under the build id and the state files in the data directory', () => {
   const p = barPaths({ dataDir: '/home/me/data', version: '1.2.3' });
   assert.equal(p.dir, join('/home/me/data', 'bar'));
