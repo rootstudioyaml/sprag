@@ -28,19 +28,23 @@ struct SUsage: Decodable { let tokens: Tok; let requests: Double?; let costUsd: 
 struct DetailText: Decodable { let text: String; let at: Double? }
 struct ToolCall: Decodable { let at: Double?; let tool: String; let target: String?; let pending: Bool? }
 struct ProcItem: Decodable { let pid: Int; let name: String; let cpuPct: Double?; let rssMb: Double? }
-struct Detail: Decodable { let prompt: DetailText?; let reply: DetailText?; let recent: [ToolCall]?; let procs: [ProcItem]?; let agents: [AgentRun]? }
+/** endedAgents: subagents that ended in the last minute, for their final report. Optional, like agents, so an older CLI's snapshot still decodes. */
+struct Detail: Decodable { let prompt: DetailText?; let reply: DetailText?; let recent: [ToolCall]?; let procs: [ProcItem]?; let agents: [AgentRun]?; let endedAgents: [AgentRun]? }
 /** One running subagent of a session, from `detail.agents`. Every field but the id is optional so a field the CLI drops still decodes. */
 struct AgentRun: Decodable, Identifiable {
     let id: String; let type: String?; let description: String?; let model: String?; let modelName: String?
     let startedAt: Double?; let lastAt: Double?; let prompt: DetailText?; let reply: DetailText?; let recent: [ToolCall]?
+    let resumedAt: Double?  // when the parent sent it a follow-up message; then prompt is that message. Nil for a run on its first order
+    /** What its elapsed time counts from: a resumed run counts from the resume, since the time before it was the parent's. */
+    var since: Double? { resumedAt ?? startedAt }
     /** What a line calls the subagent: the task it was given, else its kind, else just that it is one. */
     var label: String {
         if let d = description, !d.isEmpty { return d }
         if let t = type, !t.isEmpty { return t }
         return "서브에이전트"
     }
-    /** The tool call it is waiting on, if any: the last one still in flight. */
-    var pending: ToolCall? { recent?.last { $0.pending == true } }
+    /** The tool call it is waiting on, if any: the first one still in flight, which is the one running (see inFlight). */
+    var pending: ToolCall? { inFlight(recent).first }
 }
 struct Session: Decodable, Identifiable {
     let cwd: String?; let detail: Detail?
@@ -858,7 +862,8 @@ final class Model: ObservableObject {
     func share(_ agent: String?) -> Double { (snap?.sessions ?? []).filter { agent == nil || $0.agent == agent }.reduce(0) { $0 + cpuOf($1) } }
     func mem(_ agent: String?) -> Double { (snap?.sessions ?? []).filter { agent == nil || $0.agent == agent }.reduce(0) { $0 + memOf($1) } }
     /**
-     * The last reading of each subagent by id, kept after it ends so an open page still has what it showed.
+     * The last reading of each subagent by id, kept after it ends so an open page still has what it showed. For a minute after
+     * a run ends the CLI also lists it under detail.endedAgents, and that reading, with its final report, replaces the last one.
      * Not published: the snapshot that fills it already redraws the views.
      */
     private(set) var agentSeen: [String: AgentRun] = [:]
@@ -898,10 +903,14 @@ final class Model: ObservableObject {
                     let mem = Dictionary(s.sessions.map { ($0.pid, $0.rssMb ?? 0) }, uniquingKeysWith: { a, _ in a })
                     self.readings.append(Reading(at: Date().timeIntervalSince1970, cpu: cpu, mem: mem)); if self.readings.count > 8 { self.readings.removeFirst() }
                     self.snap = s; self.failure = nil
-                    // Remember every subagent seen. Past 48 only the ones still running stay, so the store cannot grow without end.
+                    // Remember every subagent seen, running or ended in the last minute. An ended one goes in after the running
+                    // ones and overwrites the earlier reading of the same id, so the store keeps its final report. Past 48 only
+                    // the ones the CLI still lists stay, so the store cannot grow without end.
                     let runs = s.sessions.flatMap { $0.detail?.agents ?? [] }
+                    let ended = s.sessions.flatMap { $0.detail?.endedAgents ?? [] }
                     for a in runs { self.agentSeen[a.id] = a }
-                    if self.agentSeen.count > 48 { let ids = Set(runs.map { $0.id }); self.agentSeen = self.agentSeen.filter { ids.contains($0.key) } }
+                    for a in ended { self.agentSeen[a.id] = a }
+                    if self.agentSeen.count > 48 { let ids = Set((runs + ended).map { $0.id }); self.agentSeen = self.agentSeen.filter { ids.contains($0.key) } }
                     if TRACE {
                         let rows = s.sessions.map { "\($0.pid):\(String(format: "%.1f", Model.raw($0)))/\(Int($0.rssMb ?? 0))>\(String(format: "%.1f", self.cpuOf($0)))/\(Int(self.memOf($0)))" }.joined(separator: " ")
                         print("POLL raw \(String(format: "%.1f", s.sessions.reduce(0) { $0 + Model.raw($1) }))% \(Int(s.sessions.reduce(0) { $0 + ($1.rssMb ?? 0) }))MB | shown \(String(format: "%.1f", self.share(nil)))% \(Int(self.mem(nil)))MB | order \(s.sessions.map { String($0.pid) }.joined(separator: ",")) | \(rows)"); fflush(stdout)
@@ -1791,15 +1800,28 @@ func agoText(_ at: Double?, now: Double) -> String {
     return "\(sec / 86400)일 전"
 }
 func toolName(_ t: String) -> String { t.hasPrefix("mcp__") ? (t.components(separatedBy: "__").last ?? t) : t }
+/**
+ * The calls still without a result, in the order they were made. The first is the one running now: Claude Code runs queued
+ * calls in the order it made them and writes each result as it finishes, so the calls behind the first are waiting their turn.
+ * Measured 2026-12-12 over 810 transcripts: of 27,675 calls none was left without a result once a new turn began, and of
+ * 10,459 results only 107 came back before an earlier call of the same turn. Picking the last one showed a queued call as
+ * the current work for the whole 50 seconds a Bash in front of it ran.
+ */
+func inFlight(_ calls: [ToolCall]?) -> [ToolCall] { (calls ?? []).filter { $0.pending == true } }
 func stateColor(_ s: Session) -> Color {
     if needsUser(s) { return Color(red: 0.98, green: 0.70, blue: 0.10) }
     switch s.state { case "busy", "shell": return Color(red: 0.05, green: 0.64, blue: 0.05); case "idle": return Color(white: 0.55); case "waiting": return Color(red: 0.98, green: 0.70, blue: 0.10); case nil: return Color(white: 0.4); default: return .yellow }
 }
-/** What a subagent does right now, as one symbol and one line: the tool call in flight, else that it is writing. */
+/**
+ * What a subagent does right now, as one symbol and one line: the tool call running, with how many more wait behind it, else
+ * that it is writing.
+ */
 func agentDoing(_ a: AgentRun) -> (symbol: String, text: String) {
-    guard let p = a.pending else { return ("ellipsis.bubble.fill", "응답을 쓰는 중") }
+    let calls = inFlight(a.recent)
+    guard let p = calls.first else { return ("ellipsis.bubble.fill", "응답을 쓰는 중") }
     let target = p.target ?? ""
-    return (toolSymbol(p.tool), target.isEmpty ? toolName(p.tool) : "\(toolName(p.tool)) \(target)")
+    let text = target.isEmpty ? toolName(p.tool) : "\(toolName(p.tool)) \(target)"
+    return (toolSymbol(p.tool), calls.count > 1 ? "\(text) 외 \(calls.count - 1)개" : text)
 }
 func activity(_ s: Session, now: Double) -> String {
     var parts: [String] = []
@@ -2456,7 +2478,7 @@ struct AgentLine: View {
                 HStack(spacing: 6) {
                     Text(a.label).font(.system(size: 11.5, weight: .medium)).foregroundColor(primary).lineLimit(1).truncationMode(.tail)
                     Spacer(minLength: 4)
-                    Text(sinceText(a.startedAt, now: now)).font(.system(size: 10)).foregroundColor(secondary).fixedSize()
+                    Text(sinceText(a.since, now: now)).font(.system(size: 10)).foregroundColor(secondary).fixedSize()
                 }
                 Text(agentDoing(a).text).font(.system(size: 11)).foregroundColor(secondary).lineLimit(1).truncationMode(.tail)
             }
@@ -2759,7 +2781,7 @@ struct SessionTile: View {
     var body: some View {
         let tint = pal.agent(s.agent), mark = stateMark(s)
         let calls = Array((s.detail?.recent ?? []).suffix(12))
-        let pending = phase == .idle ? nil : calls.last { $0.pending == true }
+        let pending = phase == .idle ? nil : inFlight(calls).first
         let edge = pal.state(phase)
         // A session whose agent sits at its prompt while its programs work is working: say so, not "waiting for input".
         let byLoad = phase == .active && s.state != "busy" && s.state != "shell" && s.subagents == 0
@@ -3151,11 +3173,13 @@ struct DashboardView: View {
     /** A subagent's page: what it was told, what it does now and what it called. Its terminal is its session's. */
     func agentPage(_ s: Session, _ pickId: String, _ snap: Snapshot, _ pal: Pal) -> some View {
         let live = s.detail?.agents?.first { $0.id == pickId }
-        let run = live ?? model.agentSeen[pickId]
+        // Listed as ended in the last minute: its reading carries the final report.
+        let done = s.detail?.endedAgents?.first { $0.id == pickId }
+        let run = live ?? done ?? model.agentSeen[pickId]
         // With no detail at all nothing is known, so the run is not called ended. The same when more subagents run than the
-        // CLI listed: this one may be among those left out.
+        // CLI listed: this one may be among those left out. A run the CLI lists as ended is ended either way.
         let listed = s.detail?.agents?.count
-        let ended = live == nil && (listed.map { s.subagents <= $0 } ?? false)
+        let ended = live == nil && (done != nil || (listed.map { s.subagents <= $0 } ?? false))
         return VStack(alignment: .leading, spacing: 6) {
             agentHead(s, pal)
             if let run = run { agentBody(run, ended: ended, snap, pal) } else { Text("이 서브에이전트의 기록이 없습니다").font(.system(size: 12)).foregroundColor(pal.text2) }
@@ -3179,7 +3203,7 @@ struct DashboardView: View {
             } else {
                 LiveDot(color: pal.state(.active))
                 Text("실행 중")
-                Text(sinceText(run.startedAt, now: snap.at)).foregroundColor(pal.text2)
+                Text(sinceText(run.since, now: snap.at)).foregroundColor(pal.text2)
             }
         }.font(.system(size: 12))
     }
@@ -3192,10 +3216,13 @@ struct DashboardView: View {
             Fact(label: "종류", value: run.type ?? "알 수 없음")
             Fact(label: "모델", value: run.modelName ?? run.model ?? "알 수 없음")
             if run.startedAt != nil { Fact(label: "시작", value: agoText(run.startedAt, now: snap.at)) }
+            // A resumed run: its prompt is the parent's follow-up, sent at this time.
+            if run.resumedAt != nil { Fact(label: "추가 지시", value: agoText(run.resumedAt, now: snap.at)) }
             if run.lastAt != nil { Fact(label: "마지막 기록", value: agoText(run.lastAt, now: snap.at)) }
         }
         Divider().padding(.vertical, 2)
-        WorkSummary(d: Detail(prompt: run.prompt, reply: run.reply, recent: run.recent, procs: nil, agents: nil), now: snap.at, textLines: 12, calls: 12, procs: 0, promptTitle: "받은 지시", promptMissing: "받은 지시를 읽지 못했습니다")
+        let promptTitle = run.resumedAt == nil ? "받은 지시" : "이어서 받은 지시"
+        WorkSummary(d: Detail(prompt: run.prompt, reply: run.reply, recent: run.recent, procs: nil, agents: nil, endedAgents: nil), now: snap.at, textLines: 12, calls: 12, procs: 0, promptTitle: promptTitle, promptMissing: "받은 지시를 읽지 못했습니다")
     }
     /** The session's own body in the inspector: its figures, its work, its subagents and its trends. */
     func sessionInspector(_ s: Session, _ snap: Snapshot, _ pal: Pal) -> some View {
@@ -3236,12 +3263,15 @@ struct DashboardView: View {
         var origin: String? = nil     // outside any live session: where it comes from
         var originSymbol = "moon.zzz.fill"
     }
-    /** What a session is doing now, in one line: why it waits for the user, else the tool call in flight, else the request it is on, else that it is waiting. */
+    /**
+     * What a session is doing now, in one line: why it waits for the user, else the tool call running (the first one in
+     * flight), else the request it is on, else that it is waiting.
+     */
     func doingNow(_ s: Session) -> String? {
         if needsUser(s) { return waitingLabel(s).map { "확인을 기다리는 중: \($0)" } ?? "확인을 기다리는 중" }
         let ask = s.detail?.prompt?.text.split(whereSeparator: \.isNewline).first.map { String($0).trimmingCharacters(in: .whitespaces) }
         if model.phase(s) == .idle { return ask.map { "입력 대기 중, 마지막 요청: \($0)" } ?? "입력 대기 중" }
-        if let p = s.detail?.recent?.last(where: { $0.pending == true }) { return p.target.map { "\(p.tool): \($0)" } ?? p.tool }
+        if let p = inFlight(s.detail?.recent).first { return p.target.map { "\(p.tool): \($0)" } ?? p.tool }
         if let a = ask { return "요청: \(a)" }
         return s.tools.first
     }
@@ -3532,14 +3562,20 @@ struct DashboardView: View {
     func liveRow(_ s: Session, _ snap: Snapshot, _ pal: Pal, subs: [Session], dense: Bool, pick: @escaping (Session) -> Void) -> some View {
         let ph = model.phase(s), tint = pal.state(ph), mark = stateMark(s)
         let byLoad = ph == .active && s.state != "busy" && s.state != "shell" && s.subagents == 0
-        let pending = (s.detail?.recent ?? []).last { $0.pending == true }
+        let pending = inFlight(s.detail?.recent).first
         let runs = s.detail?.agents ?? []
         // The call that started the subagents gives way to their own lines, which say the same.
-        let hidePending = (pending.map { $0.tool == "Agent" || $0.tool == "Task" } ?? false) && !runs.isEmpty
+        let agentCall = pending.map { $0.tool == "Agent" || $0.tool == "Task" } ?? false
+        let hidePending = agentCall && !runs.isEmpty
+        // Narrow: the same rule against the subagent count, since the narrow line names them even when the CLI listed none.
+        let own = agentCall && s.subagents > 0 ? nil : pending
         let name = Text(s.label).font(.system(size: 12.5, weight: .semibold)).foregroundColor(pal.text)
         let status = Text(byLoad ? "프로그램 실행 중" : "\(mark.label) \(sinceText(s.stateSince, now: snap.at))").font(.system(size: 11)).foregroundColor(pal.text2).lineLimit(1).fixedSize()
         // Narrow, with nothing to say on a line of its own: the context fill goes under the state instead.
-        let ctxUnder = dense && doingWhat(s, pending) == nil
+        let ctxUnder = dense && doingWhat(s, own) == nil
+        // Narrow, when the first line says something else (why it waits, or its own tool call): the subagents get a second
+        // line, so a session running its own tool does not hide the subagents it started.
+        let subLine = dense && ((needsUser(s) && waitingLabel(s) != nil) || own != nil) ? subagentsWhat(s) : nil
         let row = VStack(alignment: .leading, spacing: 6) {
             HStack(alignment: .top, spacing: 6) {
                 if ph == .active { LiveDot(color: tint) } else { Image(systemName: mark.symbol).font(.system(size: 11)).foregroundColor(tint).frame(width: 12) }
@@ -3548,7 +3584,10 @@ struct DashboardView: View {
                 Spacer(minLength: 4)
                 if ctxUnder { VStack(alignment: .trailing, spacing: 2) { status; if let p = s.context?.pct { ctxText(p, pal) } } } else { status }
             }
-            if dense { doingLine(s, pending, pal) } else {
+            if dense {
+                doingLine(s, own, pal)
+                if let w = subLine { whatLine(w, pal) }
+            } else {
                 if let p = pending, !hidePending {
                     HStack(alignment: .top, spacing: 6) {
                         Image(systemName: toolSymbol(p.tool)).font(.system(size: 10)).foregroundColor(pal.text2).frame(width: 12, height: 14)
@@ -3578,24 +3617,31 @@ struct DashboardView: View {
         return Pressable(radius: 8, action: { pick(s) }) { row }.help(dense ? "누르면 이 세션이 열려 있는 터미널로 갑니다" : "")
     }
     /**
-     * What a working session does right now, as one symbol and one line: why it waits for the user, else the tool call in
-     * flight, else its subagents, else its heaviest program, else that it is writing. Nil when there is nothing to say.
+     * What a working session does right now, as one symbol and one line: why it waits for the user, else the tool call
+     * running (the caller passes the first one in flight), else its subagents, else its heaviest program, else that it is
+     * writing. Nil when there is nothing to say.
      */
     func doingWhat(_ s: Session, _ pending: ToolCall?) -> (symbol: String, text: String)? {
         if needsUser(s), let r = waitingLabel(s) { return ("hand.raised.fill", r) }
         if let p = pending { return (toolSymbol(p.tool), (p.target ?? "").isEmpty ? toolName(p.tool) : (p.target ?? "")) }
-        if s.subagents > 0 {
-            // One subagent the CLI listed: say what it does rather than that it runs.
-            if s.subagents == 1, let runs = s.detail?.agents, runs.count == 1 { let a = runs[0]; return ("person.fill", "\(a.label): \(agentDoing(a).text)") }
-            return ("person.2.fill", "서브에이전트 \(s.subagents)개 실행 중")
-        }
+        if let w = subagentsWhat(s) { return w }
         if let top = model.working(s, max: 1).first { return ("gearshape.2.fill", top.name) }
         return s.state == "busy" ? ("ellipsis.bubble.fill", "응답을 쓰는 중") : nil
+    }
+    /** A session's running subagents as one symbol and one line, nil when none runs. */
+    func subagentsWhat(_ s: Session) -> (symbol: String, text: String)? {
+        if s.subagents == 0 { return nil }
+        // One subagent the CLI listed: say what it does rather than that it runs.
+        if s.subagents == 1, let runs = s.detail?.agents, runs.count == 1 { let a = runs[0]; return ("person.fill", "\(a.label): \(agentDoing(a).text)") }
+        return ("person.2.fill", "서브에이전트 \(s.subagents)개 실행 중")
     }
     func ctxText(_ p: Double, _ pal: Pal) -> some View {
         Text("컨텍스트 \(Int(p))%").font(.system(size: 10.5)).monospacedDigit().foregroundColor(severity(p, pal.text2, pal, warnAt: 80, critAt: 95).color).lineLimit(1).fixedSize()
     }
-    /** doingWhat as a row with the context fill at its end. Nothing when doingWhat has nothing: the row's head then carries the fill. */
+    /**
+     * doingWhat as a row with the context fill at its end. Nothing when doingWhat has nothing: the row's head then carries the
+     * fill. The caller passes the call running with the one that started the subagents already left out.
+     */
     @ViewBuilder func doingLine(_ s: Session, _ pending: ToolCall?, _ pal: Pal) -> some View {
         if let w = doingWhat(s, pending) {
             HStack(alignment: .top, spacing: 6) {
@@ -3604,6 +3650,14 @@ struct DashboardView: View {
                 Spacer(minLength: 4)
                 if let p = s.context?.pct { ctxText(p, pal) }
             }
+        }
+    }
+    /** A second narrow line in the shape of doingLine's, without the context fill: the subagents under the session's own work. */
+    func whatLine(_ w: (symbol: String, text: String), _ pal: Pal) -> some View {
+        HStack(alignment: .top, spacing: 6) {
+            Image(systemName: w.symbol).font(.system(size: 10)).foregroundColor(pal.text2).frame(width: 12, height: 14)
+            Text(w.text).font(.system(size: 11.5)).foregroundColor(pal.text).lineLimit(2).multilineTextAlignment(.leading).fixedSize(horizontal: false, vertical: true)
+            Spacer(minLength: 4)
         }
     }
     /** A session resting at its prompt: one quiet line. */
@@ -4600,10 +4654,15 @@ func dashboardTest(_ prefix: String) {
             let inFlight = runs.reduce(0) { $0 + ($1.recent ?? []).filter { $0.pending == true }.count }
             return "\(s.pid): listed \(runs.count) of \(s.subagents) pending \(inFlight)"
         }
-        print("AGENTS sessions with runs \(withRuns.count) | " + withRuns.map(agentCounts).joined(separator: " | "))
+        let endedListed = (m.snap?.sessions ?? []).reduce(0) { $0 + ($1.detail?.endedAgents?.count ?? 0) }
+        print("AGENTS sessions with runs \(withRuns.count) | " + withRuns.map(agentCounts).joined(separator: " | ") + " | ended listed \(endedListed)")
         if let s = withRuns.first, let a = s.detail?.agents?.first {
             render(DashboardView(model: m, still: true, preselect: s.pid, agent: a.id).frame(width: 1480), "\(prefix)-dashboard-agent-dark.png")
             render(DashboardView(model: m, still: true, preselect: s.pid, agent: a.id, width: 780).frame(width: 780), "\(prefix)-dashboard-medium-agent-dark.png")
+        }
+        // The page of a run that ended in the last minute, with its final report.
+        if let s = (m.snap?.sessions ?? []).first(where: { !($0.detail?.endedAgents ?? []).isEmpty }), let a = s.detail?.endedAgents?.first {
+            render(DashboardView(model: m, still: true, preselect: s.pid, agent: a.id).frame(width: 1480), "\(prefix)-dashboard-agent-ended-dark.png")
         }
         render(DashboardView(model: m, still: true, cleaning: true).frame(width: 1480), "\(prefix)-dashboard-clean-dark.png")
         print("DASHBOARD history samples \(m.samples.count) per-session \(m.hist.values.map { $0.count }.sorted())")

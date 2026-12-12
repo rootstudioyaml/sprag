@@ -44,17 +44,23 @@
  *     data folder (session-effort.js); Codex rows read theirs from the rollout.
  *   - With `detail`, each row also carries the session's latest typed request, its
  *     last reply, its recent tool calls (agent-detail.js, from the transcript tail),
- *     its running subagents (the task each was given, its model and its recent tool
- *     calls, from the head and tail of each subagent transcript) and its heaviest
- *     child processes. Without it none of that is read, and a subagent transcript
- *     is read for nothing but the interrupt check of workingSubagents().
+ *     its running subagents (the newest instruction each was given, which is the
+ *     task or the follow-up message its parent sent later, its model, its report
+ *     or last reply and its recent tool calls, from the head and tail of each
+ *     subagent transcript), the subagents that ended within the last minute
+ *     (`endedAgents`, same shape, for the final report a run writes just before it
+ *     leaves the running list; they are not counted in `subagents`) and its
+ *     heaviest child processes. Without it none of that is read, and a subagent
+ *     transcript is read for nothing but the interrupt check of workingSubagents().
  *
  * The child processes this module starts are `ps`, and `lsof` while a Codex
  * process is running. It never re-runs the sprag CLI and never spawns a
  * detached child. The one file it writes is <dataDir>/bar-prompts.json, and only
- * with `detail`: per transcript, the size seen and the request found, so the
- * next snapshot scans just the bytes added since. It holds the user's own text,
- * so it is mode 0600, and entries unseen for 24 hours are dropped.
+ * with `detail`: per transcript (the session's, and each subagent's), the size
+ * seen and the request or instruction found, so the next snapshot scans just the
+ * bytes added since. It holds the user's own text (what the user typed, and what
+ * was sent to a subagent), so it is mode 0600, and entries unseen for 24 hours
+ * are dropped.
  */
 
 import { readdirSync, readFileSync, chmodSync } from 'node:fs';
@@ -62,7 +68,7 @@ import { execFileSync } from 'node:child_process';
 import os from 'node:os';
 import { basename, join } from 'node:path';
 import { claudeConfigDir, projectTranscriptDir } from './commands/panel.js';
-import { workingSubagents } from './statusline-running.js';
+import { workingSubagents, endedSubagents } from './statusline-running.js';
 import { userDataDir } from './paths.js';
 import { readTeamChip } from './team-sync.js';
 import { SPECIES, GRADES } from './office-species.js';
@@ -306,13 +312,18 @@ function waitingText(v) {
 }
 
 /**
- * The running subagents of a row for `detail`, from the newest written run on.
- * They are sorted by start so a row keeps its place while the run works: the
- * order they were written in changes with every tool result.
+ * The subagents of a row for `detail`, from the newest written run on: the running
+ * ones, or with `ended` the ones that finished within the last minute. They are
+ * sorted by start so a row keeps its place while the run works: the order they
+ * were written in changes with every tool result. The instruction each run was
+ * given is remembered in the prompt cache, so a follow-up message that has left
+ * the transcript tail is still known on the next snapshot.
  */
-function agentsOf(runs) {
+function agentsOf(runs, promptCache, { ended = false } = {}) {
   const agents = runs.slice(0, DETAIL_AGENTS).map((run) => {
-    const { model, startedAt, prompt, reply, recent } = subagentDetail({ transcript: run.file });
+    const known = promptCache ? promptCache.known(run.file) : null;
+    const { model, startedAt, resumedAt, prompt, reply, recent, instruction, size } = subagentDetail({ transcript: run.file, known, ended });
+    if (promptCache && Number.isFinite(size)) promptCache.remember(run.file, size, instruction);
     return {
       id: run.id,
       type: run.type ? tidy(run.type, 40) : null,
@@ -320,6 +331,7 @@ function agentsOf(runs) {
       model,
       modelName: model ? shortModelName(model) : null,
       startedAt,
+      resumedAt,
       lastAt: Math.round(run.mtimeMs),
       prompt,
       reply,
@@ -381,7 +393,9 @@ function claudeRow(file, { claudeDir, dataDir, now, table, env, getCache, detail
     const known = transcript && promptCache ? promptCache.known(transcript) : null;
     const { size, ...seen } = sessionDetail({ transcript, known });
     if (transcript && promptCache && Number.isFinite(size)) promptCache.remember(transcript, size, seen.prompt);
-    row.detail = { ...seen, agents: agentsOf(runs), procs: [] };
+    let endedRuns = [];
+    try { endedRuns = endedSubagents(transcript, { now }); } catch { endedRuns = []; }
+    row.detail = { ...seen, agents: agentsOf(runs, promptCache), endedAgents: agentsOf(endedRuns, promptCache, { ended: true }), procs: [] };
   }
   return row;
 }
@@ -455,7 +469,7 @@ export function collectActivity({
         model: null, modelName: null, effort: null, context: null, usage: null,
         cpu: 0, cpuPct: null, rssMb: 0, procs: 0,
       };
-      if (detail) row.detail = { prompt: null, reply: null, recent: [], agents: [], procs: [] };
+      if (detail) row.detail = { prompt: null, reply: null, recent: [], agents: [], endedAgents: [], procs: [] };
       rows.push(row);
       rootOf.set(p.pid, row);
     }

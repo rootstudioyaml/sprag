@@ -8,7 +8,7 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, mkdirSync, rmSync, writeFileSync, utimesSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { runningSubagents, workingSubagents, RUNNING_WINDOW_MS } from '../src/statusline-running.js';
+import { runningSubagents, workingSubagents, endedSubagents, RUNNING_WINDOW_MS, ENDED_WINDOW_MS } from '../src/statusline-running.js';
 import { formatReport } from '../src/formatters/statusline.js';
 import { cellWidth } from '../src/cell-width.js';
 
@@ -185,6 +185,50 @@ test('workingSubagents orders newest written first, ties by id, and gives [] wit
     assert.deepEqual(workingSubagents(null), []);
     assert.deepEqual(workingSubagents(undefined), []);
     assert.deepEqual(workingSubagents('/x/not-a-transcript.txt'), []);
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test('endedSubagents lists the runs that ended within the last minute, finished by meta or by the interrupt marker, newest written first', () => {
+  const { root, transcript } = fixture([
+    { id: 'fin-new', ageMs: 5_000, finished: true },
+    { id: 'fin-old', ageMs: 59_000, finished: true },
+    { id: 'fin-edge', ageMs: ENDED_WINDOW_MS, finished: true },
+    { id: 'fin-stale', ageMs: ENDED_WINDOW_MS + 1_000, finished: true },
+    { id: 'stopped', ageMs: 20_000, lines: [asst('x'), user('[Request interrupted by user]')] },
+    { id: 'stopped-stale', ageMs: 61_000, lines: [asst('x'), user('[Request interrupted by user]')] },
+    { id: 'running', ageMs: 2_000, model: 'claude-sonnet-5-5' },
+    { id: 'quiet', ageMs: 30_000, model: 'claude-sonnet-5-5' },
+    { id: 'unfinished-meta', ageMs: 3_000, finished: false, model: 'claude-sonnet-5-5' },
+  ]);
+  try {
+    const ended = endedSubagents(transcript, { now: NOW });
+    assert.deepEqual(ids(ended), ['fin-new', 'stopped', 'fin-old', 'fin-edge']);
+    // The same fields workingSubagents gives, and nothing else.
+    assert.deepEqual(Object.keys(ended[0]), ['id', 'file', 'mtimeMs', 'type', 'description']);
+    assert.equal(ended[0].file, join(root, 'sess1', 'subagents', 'agent-fin-new.jsonl'));
+    assert.equal(ended[0].mtimeMs, NOW - 5_000);
+    assert.equal(ended[0].type, 't1-worker');
+    // A run is in one list or the other, never both, and the running list is unchanged.
+    assert.deepEqual(ids(workingSubagents(transcript, { now: NOW })), ['running', 'unfinished-meta', 'quiet']);
+    assert.ok(workingSubagents(transcript, { now: NOW }).every((r) => Object.keys(r).join() === 'id,file,mtimeMs,type,description'));
+    assert.equal(runningSubagents(transcript, { now: NOW }).count, 3);
+    // The window is an argument.
+    assert.deepEqual(ids(endedSubagents(transcript, { now: NOW, windowMs: 10_000 })), ['fin-new']);
+    // A run that ended long ago but inside the running window is in neither list.
+    assert.deepEqual(ids(endedSubagents(transcript, { now: NOW + 5 * MIN })), []);
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test('endedSubagents breaks ties by id and gives [] without a usable path', () => {
+  const { root, transcript } = fixture([
+    { id: 'b', ageMs: 3_000, finished: true }, { id: 'a', ageMs: 3_000, finished: true }, { id: 'c', ageMs: 1_000, finished: true },
+  ]);
+  try {
+    assert.deepEqual(ids(endedSubagents(transcript, { now: NOW })), ['c', 'a', 'b']);
+    assert.deepEqual(endedSubagents(join(root, 'other.jsonl'), { now: NOW }), []);
+    assert.deepEqual(endedSubagents(null), []);
+    assert.deepEqual(endedSubagents(undefined), []);
+    assert.deepEqual(endedSubagents('/x/not-a-transcript.txt'), []);
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
 

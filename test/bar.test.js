@@ -1533,13 +1533,14 @@ test('collectActivity with detail adds prompt, reply, recent and procs to every 
   const plain = collect(t, { claudeDir, ps: () => table });
   assert.ok(plain.sessions.every((r) => !('detail' in r)));
   const snap = collect(t, { claudeDir, ps: () => table, detail: true });
-  assert.ok(snap.sessions.every((r) => Object.keys(r.detail).join() === 'prompt,reply,recent,agents,procs'));
+  assert.ok(snap.sessions.every((r) => Object.keys(r.detail).join() === 'prompt,reply,recent,agents,endedAgents,procs'));
   const row = snap.sessions.find((r) => r.pid === 100);
   assert.deepEqual(row.detail.prompt, { text: 'please build the thing', at: NOW });
   assert.deepEqual(row.detail.reply, { text: 'building it now', at: NOW });
   assert.deepEqual(row.detail.recent, [{ at: NOW, tool: 'Bash', target: 'Run build', pending: true }]);
   // Heaviest first (CPU, then memory, then pid), five at most, the root left out, .exe dropped, CPU as a share of 4 cores.
   assert.deepEqual(row.detail.agents, []);
+  assert.deepEqual(row.detail.endedAgents, []);
   assert.deepEqual(row.detail.procs, [
     { pid: 104, name: 'rg', cpuPct: 10, rssMb: 1 },
     { pid: 102, name: 'node', cpuPct: 2, rssMb: 4 },
@@ -1549,9 +1550,9 @@ test('collectActivity with detail adds prompt, reply, recent and procs to every 
   ]);
   // A Claude row without a transcript and a Codex row get the empty shape with their own processes.
   const idle = snap.sessions.find((r) => r.pid === 150);
-  assert.deepEqual(idle.detail, { prompt: null, reply: null, recent: [], agents: [], procs: [] });
+  assert.deepEqual(idle.detail, { prompt: null, reply: null, recent: [], agents: [], endedAgents: [], procs: [] });
   const codex = snap.sessions.find((r) => r.agent === 'codex');
-  assert.deepEqual(codex.detail, { prompt: null, reply: null, recent: [], agents: [], procs: [{ pid: 401, name: 'codex', cpuPct: 1, rssMb: 10 }] });
+  assert.deepEqual(codex.detail, { prompt: null, reply: null, recent: [], agents: [], endedAgents: [], procs: [{ pid: 401, name: 'codex', cpuPct: 1, rssMb: 10 }] });
   // No process table: the shape stays and procs is empty.
   const blind = collect(t, { claudeDir, ps: () => null, isAlive: () => true, detail: true });
   assert.ok(blind.sessions.every((r) => Array.isArray(r.detail.procs) && r.detail.procs.length === 0));
@@ -1598,10 +1599,12 @@ test('subagentDetail skips api-request lines and is not fooled by their content'
   assert.equal(d.reply.text, 'real reply');
 });
 
-test('subagentDetail has no task when the first line does not end within headBytes, and a model-less run has model null', (t) => {
+test('subagentDetail has no start when the first line does not end within headBytes but still finds the task in the tail, and a model-less run has model null', (t) => {
   const file = agentFile(t, [typed('x'.repeat(3000), NOW), said('reply', NOW)]);
   const cut = subagentDetail({ transcript: file, headBytes: 1000 });
-  assert.equal(cut.prompt, null);
+  // The head cannot tell when the run started, but the tail holds the first record and it is the task.
+  assert.equal(cut.prompt.text.length, 400 + 1);
+  assert.equal(cut.resumedAt, null);
   assert.equal(cut.startedAt, null);
   assert.equal(cut.reply.text, 'reply');
   assert.equal(cut.model, null);
@@ -1627,15 +1630,132 @@ test('subagentDetail reads a first record without a timestamp or a typed text as
 });
 
 test('subagentDetail never throws on a missing, empty or garbage file', (t) => {
-  const empty = { prompt: null, reply: null, recent: [], model: null, startedAt: null };
+  const empty = { prompt: null, reply: null, recent: [], model: null, startedAt: null, resumedAt: null, instruction: null, size: null };
   const dir = tmp(t);
   writeFileSync(join(dir, 'empty.jsonl'), '');
   writeFileSync(join(dir, 'garbage.jsonl'), 'not json\n{"type":\n\u0000\u0001\n');
   for (const transcript of [undefined, null, '', 5, join(dir, 'missing.jsonl'), dir, join(dir, 'empty.jsonl')]) {
     assert.deepEqual(subagentDetail({ transcript }), empty, String(transcript));
   }
-  assert.deepEqual(subagentDetail({ transcript: join(dir, 'garbage.jsonl') }), empty);
+  // A file that holds nothing readable still reports the size it saw, for the caller to keep.
+  assert.deepEqual(subagentDetail({ transcript: join(dir, 'garbage.jsonl') }), { ...empty, size: readFileSync(join(dir, 'garbage.jsonl')).length });
   assert.deepEqual(subagentDetail(), empty);
+});
+
+/** What Claude Code writes when a parent sends a message to a subagent that is running or has finished. */
+const followUp = (body, at = NOW, extra = {}) => JSON.stringify({
+  type: 'user', isMeta: true, isSidechain: true, ...(at === null ? {} : { timestamp: NOW_ISO(at) }),
+  message: { role: 'user', content: `The coordinator sent a message while you were working:\n${body}` }, ...extra,
+});
+const handback = (message, at = NOW, id = 'hb') => call(id, 'SubagentHandback', { message }, at);
+
+test('subagentDetail shows the follow-up message the parent sent as the instruction, with when it arrived, and keeps the first start', (t) => {
+  const file = agentFile(t, [
+    typed('Find every caller of foo', NOW - 9000, { isSidechain: true }),
+    said('first answer', NOW - 8000),
+    followUp('Now   check\nbar as well', NOW - 3000),
+    said('second answer', NOW - 2000),
+  ]);
+  const d = subagentDetail({ transcript: file });
+  assert.deepEqual(d.prompt, { text: 'Now check bar as well', at: NOW - 3000 });
+  assert.equal(d.resumedAt, NOW - 3000);
+  assert.equal(d.startedAt, NOW - 9000);
+  assert.deepEqual(d.instruction, { text: 'Now check bar as well', at: NOW - 3000, followUp: true });
+  assert.equal(d.size, readFileSync(file).length);
+  // The newest follow-up wins.
+  const two = subagentDetail({ transcript: agentFile(t, [typed('task', NOW - 9000), followUp('one', NOW - 5000), followUp('two', NOW - 4000)]) });
+  assert.deepEqual([two.prompt.text, two.resumedAt], ['two', NOW - 4000]);
+  // A run that was never resumed shows the task and no resume time.
+  const plain = subagentDetail({ transcript: agentFile(t, [typed('task', NOW - 9000), said('done', NOW)]) });
+  assert.deepEqual(plain.prompt, { text: 'task', at: NOW - 9000 });
+  assert.equal(plain.resumedAt, null);
+  assert.deepEqual(plain.instruction, { text: 'task', at: NOW - 9000, followUp: false });
+  // A follow-up without a timestamp is still the instruction, with no resume time.
+  const bare = subagentDetail({ transcript: agentFile(t, [typed('task', NOW - 9000), followUp('no stamp', null)]) });
+  assert.deepEqual(bare.prompt, { text: 'no stamp', at: null });
+  assert.equal(bare.resumedAt, null);
+  assert.equal(bare.instruction.followUp, true);
+  // A wrapper block inside the message is dropped, and a message with nothing else is no instruction.
+  const wrapped = subagentDetail({ transcript: agentFile(t, [typed('task', NOW - 9000), followUp('<system-reminder>x</system-reminder> real body', NOW - 1000)]) });
+  assert.equal(wrapped.prompt.text, 'real body');
+  const empty = subagentDetail({ transcript: agentFile(t, [typed('task', NOW - 9000), followUp('<system-reminder>x</system-reminder>', NOW - 1000)]) });
+  assert.equal(empty.prompt.text, 'task');
+});
+
+test('subagentDetail does not take an interrupt marker, harness meta records or a tool result as an instruction', (t) => {
+  const meta = (content, at) => JSON.stringify({ type: 'user', isMeta: true, isSidechain: true, timestamp: NOW_ISO(at), message: { role: 'user', content } });
+  const d = subagentDetail({ transcript: agentFile(t, [
+    typed('the task', NOW - 9000),
+    meta('<system-reminder>\nplan mode is on\n</system-reminder>', NOW - 8000),
+    meta('[SYSTEM NOTIFICATION - not from the user] a background job finished', NOW - 7000),
+    meta([{ type: 'text', text: '[Image: source: /home/me/shot.png]' }], NOW - 6000),
+    meta([{ type: 'text', text: 'The coordinator never sent this' }], NOW - 5000),
+    call('c1', 'Bash', {}, NOW - 4000),
+    JSON.stringify({ type: 'user', isSidechain: true, timestamp: NOW_ISO(NOW - 3000), message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'c1', content: 'The coordinator sent a message while you were working:\nfake' }] } }),
+    typed('[Request interrupted by user]', NOW - 2000, { isSidechain: true }),
+    typed('[Request interrupted by user for tool use]', NOW - 1000, { isSidechain: true }),
+  ]) });
+  assert.deepEqual(d.prompt, { text: 'the task', at: NOW - 9000 });
+  assert.equal(d.resumedAt, null);
+  // A follow-up in a list-shaped content is read from its text items.
+  const list = subagentDetail({ transcript: agentFile(t, [typed('task', NOW - 9000), meta([{ type: 'text', text: 'The coordinator sent a message while you were working:\npart one' }, { type: 'text', text: 'part two' }], NOW - 1000)]) });
+  assert.equal(list.prompt.text, 'part one part two');
+});
+
+test('subagentDetail looks further back for a follow-up the tail pushed out, and with known never reads before size minus 64 KiB', (t) => {
+  const head = [typed('the task', NOW - 9000), said('ok', NOW - 8500), followUp('ancient follow-up', NOW - 8000), filler(), filler(), filler(), filler(), filler(), filler()];
+  const file = agentFile(t, head);
+  const knownSize = readFileSync(file).length;
+  appendFileSync(file, [filler(), filler(), filler()].join('\n') + '\n');
+  const small = { tailBytes: 30_000, chunkBytes: 20_000 };
+  // Without a snapshot to resume from, the scan goes back and finds it.
+  for (const chunkBytes of [1000, 20_000, 4 * 1024 * 1024]) {
+    const found = subagentDetail({ transcript: file, tailBytes: 30_000, chunkBytes });
+    assert.deepEqual([found.prompt.text, found.resumedAt, found.startedAt], ['ancient follow-up', NOW - 8000, NOW - 9000], `chunk ${chunkBytes}`);
+  }
+  // With one, the bytes before size - 64 KiB are not read: the earlier answer stands, and its resume time with it.
+  const cached = { text: 'cached follow-up', at: 123, followUp: true };
+  const resumed = subagentDetail({ transcript: file, ...small, known: { size: knownSize, prompt: cached } });
+  assert.deepEqual([resumed.prompt, resumed.resumedAt], [{ text: 'cached follow-up', at: 123 }, 123]);
+  // A cached task is not a resume.
+  const task = subagentDetail({ transcript: file, ...small, known: { size: knownSize, prompt: { text: 'the task', at: NOW - 9000, followUp: false } } });
+  assert.deepEqual([task.prompt.text, task.resumedAt], ['the task', null]);
+  // A known size with no known instruction falls back to the first record.
+  assert.equal(subagentDetail({ transcript: file, ...small, known: { size: knownSize, prompt: null } }).prompt.text, 'the task');
+  // A follow-up written after the known size but before the tail is found.
+  const grown = agentFile(t, head);
+  const grownSize = readFileSync(grown).length;
+  appendFileSync(grown, [followUp('fresh follow-up', NOW), filler(), filler(), filler()].join('\n') + '\n');
+  const fresh = subagentDetail({ transcript: grown, ...small, known: { size: grownSize, prompt: cached } });
+  assert.deepEqual([fresh.prompt.text, fresh.resumedAt], ['fresh follow-up', NOW]);
+  // A file smaller than the known size is a different file: scanned afresh.
+  assert.equal(subagentDetail({ transcript: file, ...small, known: { size: 1e9, prompt: cached } }).prompt.text, 'ancient follow-up');
+});
+
+test('subagentDetail takes the message of a SubagentHandback call as the reply, and a later text over it', (t) => {
+  assert.equal(toolTarget('SubagentHandback', { message: 'All   done\nsee below' }), 'All done see below');
+  assert.equal(toolTarget('SubagentHandback', { message: 'x'.repeat(100) }), `${'x'.repeat(80)}…`);
+  assert.equal(toolTarget('SubagentHandback', { message: 5 }), '');
+  assert.equal(toolTarget('SubagentHandback', {}), '');
+  const report = subagentDetail({ transcript: agentFile(t, [typed('task', NOW - 9000), said('thinking aloud', NOW - 3000), handback('Callers:\n- a.js\n- b.js', NOW - 1000), done('hb', NOW)]) });
+  assert.deepEqual(report.reply, { text: 'Callers: - a.js - b.js', at: NOW - 1000 });
+  assert.deepEqual(report.recent.at(-1), { at: NOW - 1000, tool: 'SubagentHandback', target: 'Callers: - a.js - b.js', pending: false });
+  // Written after the report, a text is the newest answer.
+  const later = subagentDetail({ transcript: agentFile(t, [typed('task', NOW - 9000), handback('the report', NOW - 2000), said('after the report', NOW)]) });
+  assert.equal(later.reply.text, 'after the report');
+  // A record that holds both is the report; a blank message is no report.
+  const both = subagentDetail({ transcript: agentFile(t, [typed('task', NOW - 9000), JSON.stringify({ type: 'assistant', timestamp: NOW_ISO(NOW), message: { content: [{ type: 'text', text: 'summary text' }, { type: 'tool_use', id: 'h', name: 'SubagentHandback', input: { message: 'the report' } }] } })]) });
+  assert.equal(both.reply.text, 'the report');
+  const blank = subagentDetail({ transcript: agentFile(t, [typed('task', NOW - 9000), said('plain text', NOW - 1000), handback('   ', NOW)]) });
+  assert.equal(blank.reply.text, 'plain text');
+  // The session reader is unchanged: it does not read a hand-back as a reply.
+  assert.equal(detailOf(t, [typed('request'), handback('report', NOW)]).reply, null);
+});
+
+test('subagentDetail with ended marks every call as finished, and without it the call in flight stays pending', (t) => {
+  const file = agentFile(t, [typed('task', NOW - 9000), call('c1', 'Bash', { description: 'Run it' }, NOW - 2000), done('c1', NOW - 1500), call('c2', 'Read', { file_path: '/home/me/a.js' }, NOW - 1000)]);
+  assert.deepEqual(subagentDetail({ transcript: file }).recent.map((c) => c.pending), [false, true]);
+  assert.deepEqual(subagentDetail({ transcript: file, ended: true }).recent.map((c) => c.pending), [false, false]);
 });
 
 /** A session with one transcript and the given subagent runs: { id, ageMs, lines, meta }. */
@@ -1684,13 +1804,13 @@ test('collectActivity detail.agents carries the documented keys, sorted by start
   const snap = collect(t, { claudeDir, ps: () => parsePs(PS_TEXT), detail: true });
   const agents = snap.sessions[0].detail.agents;
   assert.deepEqual(agents.map((a) => a.id), ['early', 'tie-a', 'tie-b', 'late', 'none']);
-  assert.ok(agents.every((a) => Object.keys(a).join() === 'id,type,description,model,modelName,startedAt,lastAt,prompt,reply,recent'));
+  assert.ok(agents.every((a) => Object.keys(a).join() === 'id,type,description,model,modelName,startedAt,resumedAt,lastAt,prompt,reply,recent'));
   const early = agents[0];
   assert.deepEqual(
     { ...early, recent: undefined },
     {
       id: 'early', type: 't1-worker', description: 'Early one', model: 'claude-opus-5-5', modelName: 'Opus 5.5',
-      startedAt: NOW - 9000, lastAt: NOW - 2000, prompt: { text: 'task early', at: NOW - 9000 }, reply: { text: 'reply early', at: NOW }, recent: undefined,
+      startedAt: NOW - 9000, resumedAt: null, lastAt: NOW - 2000, prompt: { text: 'task early', at: NOW - 9000 }, reply: { text: 'reply early', at: NOW }, recent: undefined,
     },
   );
   assert.deepEqual(early.recent, [{ at: NOW, tool: 'Grep', target: 'foo', pending: true }]);
@@ -1705,6 +1825,59 @@ test('collectActivity detail.agents carries the documented keys, sorted by start
   assert.equal(capped.subagents, 11);
   // The eight newest written are listed, then ordered by start.
   assert.deepEqual(capped.detail.agents.map((a) => a.id), Array.from({ length: 8 }, (_, i) => `m${String(i).padStart(2, '0')}`));
+});
+
+test('collectActivity detail.endedAgents lists the runs that ended within the last minute with their report, and does not count them', (t) => {
+  const finishedRun = (id, ageMs, extra = {}) => ({
+    id, ageMs, meta: { finished: true, agentType: 't1-worker', description: `job ${id}` },
+    lines: [typed(`task ${id}`, NOW - 90_000), asModel('claude-sonnet-5-5', [{ type: 'text', text: 'working' }], NOW - 80_000), call(`k${id}`, 'Bash', { description: 'Run it' }, NOW - 70_000), handback(`report ${id}`, NOW - ageMs, `hb${id}`)],
+    ...extra,
+  });
+  const claudeDir = sessionWithAgents(t, [
+    finishedRun('fresh', 5000),
+    finishedRun('older', 30_000),
+    finishedRun('stale', 61_000),
+    { id: 'live', ageMs: 1000, meta: {}, lines: [typed('task live', NOW - 5000)] },
+    { id: 'stopped', ageMs: 20_000, meta: null, lines: [typed('task stopped', NOW - 50_000), typed('[Request interrupted by user]', NOW - 20_000)] },
+  ]);
+  const ps = () => parsePs(PS_TEXT);
+  const snap = collect(t, { claudeDir, ps, detail: true });
+  const row = snap.sessions[0];
+  assert.equal(row.subagents, 1);
+  assert.equal(snap.totals.subagents, 1);
+  assert.deepEqual(row.detail.agents.map((a) => a.id), ['live']);
+  // Sorted by start like the running list: stopped started at -50 s, the others at -90 s.
+  assert.deepEqual(row.detail.endedAgents.map((a) => a.id), ['fresh', 'older', 'stopped']);
+  const fresh = row.detail.endedAgents[0];
+  assert.equal(Object.keys(fresh).join(), 'id,type,description,model,modelName,startedAt,resumedAt,lastAt,prompt,reply,recent');
+  assert.deepEqual(fresh.reply, { text: 'report fresh', at: NOW - 5000 });
+  assert.deepEqual(fresh.prompt, { text: 'task fresh', at: NOW - 90_000 });
+  assert.equal(fresh.lastAt, NOW - 5000);
+  assert.ok(fresh.recent.length === 2 && fresh.recent.every((c) => c.pending === false));
+  assert.equal(fresh.modelName, 'Sonnet 5.5');
+  // Without detail there is no detail key and the counts are the same.
+  const plain = collect(t, { claudeDir, ps });
+  assert.ok(!('detail' in plain.sessions[0]));
+  assert.equal(plain.sessions[0].subagents, 1);
+});
+
+test('collectActivity detail keeps a subagent follow-up in bar-prompts.json when the next snapshot no longer reads it', (t) => {
+  const claudeDir = sessionWithAgents(t, [{ id: 'r', ageMs: 1000, lines: [typed('first task', NOW - 9000, { isSidechain: true }), said('answer', NOW - 8000), followUp('second task', NOW - 3000)] }]);
+  const dataDir = tmp(t);
+  const ps = () => parsePs(PS_TEXT);
+  const file = join(claudeDir, 'projects', encodeProjectDir(CWD), 'sid-100', 'subagents', 'agent-r.jsonl');
+  const agentOf = (snap) => snap.sessions[0].detail.agents[0];
+  const first = agentOf(collect(t, { claudeDir, dataDir, ps, detail: true }));
+  assert.deepEqual([first.prompt, first.resumedAt, first.startedAt], [{ text: 'second task', at: NOW - 3000 }, NOW - 3000, NOW - 9000]);
+  const saved = JSON.parse(readFileSync(join(dataDir, 'bar-prompts.json'), 'utf8')).entries[file];
+  assert.deepEqual(saved.prompt, { text: 'second task', at: NOW - 3000, followUp: true });
+  if (process.platform !== 'win32') assert.equal(statSync(join(dataDir, 'bar-prompts.json')).mode & 0o777, 0o600);
+  // 600 KB of tool results push the follow-up out of the 512 KiB tail.
+  appendFileSync(file, [filler(150_000), filler(150_000), filler(150_000), filler(150_000)].join('\n') + '\n');
+  const at = new Date(NOW - 1000);
+  utimesSync(file, at, at);
+  const second = agentOf(collect(t, { claudeDir, dataDir, ps, detail: true, now: NOW + 1000 }));
+  assert.deepEqual([second.prompt, second.resumedAt, second.startedAt], [first.prompt, first.resumedAt, first.startedAt]);
 });
 
 test('run --json --detail asks for detail, plain --json asks for nothing, and --detail alone is a usage error', async () => {

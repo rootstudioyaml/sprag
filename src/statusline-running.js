@@ -41,6 +41,13 @@
  * readdir and one stat per transcript, a meta read for the ones written within
  * the window and one tail read (16 KiB) for each of those that is unfinished.
  * Nothing parses a whole file.
+ *
+ * `sprag bar --json --detail` also lists the runs that ended within the last
+ * minute (ENDED_WINDOW_MS, endedSubagents). A run writes its final report as its
+ * last record and then drops out of the running list at once, so without this
+ * list a screen that polls every few seconds could never show that report. The
+ * same two signals decide "ended" (meta `finished`, or the interrupt marker),
+ * and a run whose meta says `finished` still costs no tail read.
  */
 
 import { closeSync, openSync, readdirSync, readFileSync, readSync, statSync } from 'node:fs';
@@ -56,6 +63,12 @@ import { modelFamily } from './savings-ledger.js';
 export const RUNNING_WINDOW_MS = 10 * 60_000;
 /** Most runs whose model is named in the chip. */
 export const MAX_FILES = 5;
+/**
+ * A run that ended this long ago or less is still listed by endedSubagents(). One
+ * minute covers several polls of the bar, which redraws every few seconds, and
+ * keeps the list to the runs whose report the user has not had time to read.
+ */
+export const ENDED_WINDOW_MS = 60_000;
 const TAIL_BYTES = 16 * 1024;
 /** Longest family name shown, as in the session chip. */
 const FAMILY_MAX = 14;
@@ -134,11 +147,13 @@ function endedByInterrupt({ text, cut }) {
 }
 
 /**
- * Every run of the session that still works, newest written first (ties by id),
- * each with the tail that was read to decide. [] when the path is not a
- * transcript or the folder is missing.
+ * Every run of the session written within `windowMs`, newest written first (ties
+ * by id), each marked `ended` and carrying the tail that was read to decide. A run
+ * whose meta file says `finished` is ended without a tail read (`tail: ''`); for
+ * any other the tail is read and the interrupt marker decides. [] when the path is
+ * not a transcript or the folder is missing.
  */
-function liveRuns(transcriptPath, now, windowMs) {
+function scanRuns(transcriptPath, now, windowMs) {
   if (typeof transcriptPath !== 'string' || !transcriptPath.endsWith('.jsonl')) return [];
   const dir = join(transcriptPath.slice(0, -'.jsonl'.length), 'subagents');
   let names;
@@ -155,9 +170,8 @@ function liveRuns(transcriptPath, now, windowMs) {
     try { st = statSync(file); } catch { continue; }
     if (now - st.mtimeMs > windowMs) continue;
     const meta = readMeta(file.slice(0, -'.jsonl'.length) + '.meta.json');
-    if (meta?.finished === true) continue;
-    const tail = readTail(file, st.size);
-    if (endedByInterrupt(tail)) continue;
+    const finished = meta?.finished === true;
+    const tail = finished ? { text: '', cut: false } : readTail(file, st.size);
     runs.push({
       id: name.slice('agent-'.length, -'.jsonl'.length),
       file,
@@ -165,9 +179,15 @@ function liveRuns(transcriptPath, now, windowMs) {
       type: metaText(meta?.agentType),
       description: metaText(meta?.description),
       tail: tail.text,
+      ended: finished || endedByInterrupt(tail),
     });
   }
   return runs.sort((a, b) => b.mtimeMs - a.mtimeMs || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+}
+
+/** The runs of scanRuns() that still work, in the same order. */
+function liveRuns(transcriptPath, now, windowMs) {
+  return scanRuns(transcriptPath, now, windowMs).filter((run) => !run.ended);
 }
 
 /**
@@ -204,5 +224,16 @@ export function runningSubagents(transcriptPath, { now = Date.now(), windowMs = 
  *   newest written first (mtimeMs descending, ties by id ascending); [] when nothing runs or the folder is missing
  */
 export function workingSubagents(transcriptPath, { now = Date.now(), windowMs = RUNNING_WINDOW_MS } = {}) {
-  return liveRuns(transcriptPath, now, windowMs).map(({ tail, ...run }) => run);
+  return liveRuns(transcriptPath, now, windowMs).map(({ tail, ended, ...run }) => run);
+}
+
+/**
+ * The runs that ended within the last minute, for `sprag bar --json --detail`: the
+ * run's last write is when it ended, and its final report is that last record.
+ * They are not counted as running anywhere.
+ * @returns {Array<{ id: string, file: string, mtimeMs: number, type: string|null, description: string|null }>}
+ *   same shape and order as workingSubagents(); [] when none ended or the folder is missing
+ */
+export function endedSubagents(transcriptPath, { now = Date.now(), windowMs = ENDED_WINDOW_MS } = {}) {
+  return scanRuns(transcriptPath, now, windowMs).filter((run) => run.ended).map(({ tail, ended, ...run }) => run);
 }

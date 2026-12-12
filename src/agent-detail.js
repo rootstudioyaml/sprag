@@ -82,6 +82,10 @@ export function toolTarget(name, input) {
     case 'Skill':
       target = str(input.skill);
       break;
+    case 'SubagentHandback':
+      // A subagent's report is this call's message, not a text block.
+      target = str(input.message);
+      break;
     default:
       return '';
   }
@@ -133,12 +137,78 @@ function newestPrompt(entries) {
   return null;
 }
 
+/**
+ * The line Claude Code puts before a message the parent sent to a subagent that
+ * was already running or had finished (SendMessage). Checked against Claude Code
+ * 2.1.319 on 2026-12-12: in 256 subagent transcripts all 63 follow-up messages
+ * were `isMeta: true` user records with a string content of the form
+ * `The coordinator sent a message while you were working:\n<body>`. The only
+ * other user records that are not the first line were 10 interrupt markers. This
+ * is an internal format and may change; when it stops matching, a follow-up is
+ * simply not seen and the run shows the first task it was given.
+ */
+const COORDINATOR_RE = /^The coordinator sent a message[^\n]*(?:\n|$)/;
+const INTERRUPT_MARK = '[Request interrupted by user';
+
+/** The text of a user message: its string content, or its text items joined by a newline. null when it has neither. */
+function userText(entry) {
+  const content = contentOf(entry);
+  if (typeof content === 'string') return content;
+  if (Array.isArray(content)) return content.filter((item) => item?.type === 'text' && typeof item.text === 'string').map((item) => item.text).join('\n');
+  return null;
+}
+
+/**
+ * What a user record of a subagent transcript tells the run to do: its first
+ * record (the task), or the message the parent sent later (a meta record that
+ * starts with the coordinator line, `followUp: true`). null for tool results, the
+ * interrupt marker and every other meta record (system reminders, notifications,
+ * image notes).
+ */
+function instructionOf(entry) {
+  if (!entry || entry.type !== 'user') return null;
+  const content = contentOf(entry);
+  if (Array.isArray(content) && content.some((item) => item?.type === 'tool_result')) return null;
+  if (entry.isMeta === true) {
+    const text = userText(entry);
+    if (text === null || !COORDINATOR_RE.test(text)) return null;
+    const body = tidy(text.replace(COORDINATOR_RE, '').replace(WRAPPER_RE, ' '), TEXT_MAX);
+    return body === '' ? null : { text: body, followUp: true };
+  }
+  const text = promptOf(entry);
+  if (text === null || text.startsWith(INTERRUPT_MARK)) return null;
+  return { text, followUp: false };
+}
+
+/** The text of an assistant record's text items, joined by a newline, or null when it has none. */
+function textOf(e) {
+  if (e.type !== 'assistant' || !Array.isArray(contentOf(e))) return null;
+  const texts = contentOf(e).filter((item) => item?.type === 'text' && typeof item.text === 'string' && item.text.trim() !== '').map((item) => item.text);
+  return texts.length ? texts.join('\n') : null;
+}
+
 function newestReply(entries) {
+  for (let i = entries.length - 1; i >= 0; i--) {
+    const text = textOf(entries[i]);
+    if (text !== null) return { text: tidy(text, TEXT_MAX), at: atOf(entries[i]) };
+  }
+  return null;
+}
+
+/**
+ * A subagent's newest answer. It hands its report back through a
+ * `SubagentHandback` tool call, so the message of that call counts as a reply:
+ * the session-style text reply would stay null. The newest record that holds
+ * either wins, and within one record the report wins over its text.
+ */
+function newestReport(entries) {
   for (let i = entries.length - 1; i >= 0; i--) {
     const e = entries[i];
     if (e.type !== 'assistant' || !Array.isArray(contentOf(e))) continue;
-    const texts = contentOf(e).filter((item) => item?.type === 'text' && typeof item.text === 'string' && item.text.trim() !== '').map((item) => item.text);
-    if (texts.length) return { text: tidy(texts.join('\n'), TEXT_MAX), at: atOf(e) };
+    const reports = contentOf(e).filter((item) => item?.type === 'tool_use' && item.name === 'SubagentHandback' && typeof item.input?.message === 'string' && item.input.message.trim() !== '');
+    if (reports.length) return { text: tidy(reports[reports.length - 1].input.message, TEXT_MAX), at: atOf(e) };
+    const text = textOf(e);
+    if (text !== null) return { text: tidy(text, TEXT_MAX), at: atOf(e) };
   }
   return null;
 }
@@ -171,12 +241,15 @@ function readRange(fd, start, length) {
 }
 
 /**
- * The newest prompt in bytes [lo, hi) of the file, looking at the newest 4 MiB
- * first. Only lines that can hold a prompt are parsed. A line split by a chunk
- * edge is completed by carrying its start over to the older chunk. `hi` must be
- * the end of a line; `lo` may fall inside one, and that cut line is skipped.
+ * The newest entry `pick` accepts in bytes [lo, hi) of the file, looking at the
+ * newest 4 MiB first. `want(line)` says from the raw text whether a line can be
+ * the one wanted, so only those are parsed; `pick(entry)` returns the object to
+ * report or null. The result is that object with the entry's `at` added. A line
+ * split by a chunk edge is completed by carrying its start over to the older
+ * chunk. `hi` must be the end of a line; `lo` may fall inside one, and that cut
+ * line is skipped.
  */
-function scanBack(fd, lo, hi, chunkBytes) {
+function scanBack(fd, lo, hi, chunkBytes, { want, pick }) {
   let end = hi;
   let carry = Buffer.alloc(0);
   while (end > lo) {
@@ -195,17 +268,53 @@ function scanBack(fd, lo, hi, chunkBytes) {
     if (start === lo && lo > 0) lines.shift();
     for (let i = lines.length - 1; i >= 0; i--) {
       const line = lines[i];
-      if (!line || !(line.includes('"type":"user"') || line.includes('"type":"queue-operation"'))) continue;
+      if (!line || !want(line)) continue;
       try {
         const entry = JSON.parse(line);
-        if (!entry || typeof entry !== 'object' || entry.isSidechain === true) continue;
-        const text = promptOf(entry);
-        if (text !== null) return { text, at: atOf(entry) };
+        if (!entry || typeof entry !== 'object') continue;
+        const picked = pick(entry);
+        if (picked !== null) return { ...picked, at: atOf(entry) };
       } catch { /* partial or foreign line */ }
     }
     end = start;
   }
   return null;
+}
+
+/** What the session transcript's look back wants: a typed prompt of the main thread. */
+const SESSION_SCAN = {
+  want: (line) => line.includes('"type":"user"') || line.includes('"type":"queue-operation"'),
+  pick: (entry) => {
+    if (entry.isSidechain === true) return null;
+    const text = promptOf(entry);
+    return text === null ? null : { text };
+  },
+};
+
+/**
+ * What a subagent transcript's look back wants: an instruction, the task or a
+ * follow-up. Every line of a subagent transcript is its own (`isSidechain: true`),
+ * so nothing is filtered on that. Most user lines are large tool results, and a
+ * JSON string value writes its quotes as `\"`, so the plain `"tool_use_id":"` text
+ * occurs only in a tool result's own line and those lines are not parsed.
+ */
+const AGENT_SCAN = {
+  want: (line) => line.includes('"type":"user"') && !line.includes('"tool_use_id":"'),
+  pick: instructionOf,
+};
+
+/**
+ * Where to look for what the tail does not hold, and what an earlier snapshot
+ * already covered: [lo, hi) of the older region, scanned with `scan`. `resumable`
+ * says `known` can stand in for a scan that finds nothing.
+ */
+function lookBack(fd, tail, tailStart, size, { known, chunkBytes, deepLimit }, scan) {
+  // The tail starts inside a line; that line's head is part of the older region.
+  const firstNl = tail.indexOf(0x0a);
+  const hi = firstNl === -1 ? size : tailStart + firstNl + 1;
+  const resumable = !!known && Number.isFinite(known.size) && known.size <= size;
+  const lo = resumable ? Math.max(0, known.size - RESUME_OVERLAP) : Math.max(0, tailStart - deepLimit);
+  return { found: lo < hi ? scanBack(fd, lo, hi, chunkBytes, scan) : null, resumable };
 }
 
 /**
@@ -288,12 +397,8 @@ export function sessionDetail({
     }
     let prompt = newestPrompt(entries);
     if (!prompt && tailStart > 0) {
-      // The tail starts inside a line; that line's head is part of the older region.
-      const firstNl = tail.indexOf(0x0a);
-      const hi = firstNl === -1 ? size : tailStart + firstNl + 1;
-      const resumable = known && Number.isFinite(known.size) && known.size <= size;
-      const lo = resumable ? Math.max(0, known.size - RESUME_OVERLAP) : Math.max(0, tailStart - deepLimit);
-      if (lo < hi) prompt = scanBack(fd, lo, hi, chunkBytes);
+      const { found, resumable } = lookBack(fd, tail, tailStart, size, { known, chunkBytes, deepLimit }, SESSION_SCAN);
+      prompt = found;
       if (!prompt && resumable) prompt = known.prompt ?? null;
     }
     return { prompt, reply: newestReply(entries), recent: recentCalls(entries), size };
@@ -316,25 +421,45 @@ const AGENT_HEAD = 64 * 1024;
 const AGENT_TAIL = 512 * 1024;
 
 /**
- * What a subagent run was asked to do and is doing: the first record of its own
- * transcript (the task), the newest text reply, the last 12 tool calls and the
- * model of its newest turn. Every line of a subagent transcript is its own, so
+ * What a subagent run was asked to do and is doing: the newest instruction it
+ * received, its newest report or text reply, the last 12 tool calls and the model
+ * of its newest turn. Every line of a subagent transcript is its own, so
  * `isSidechain` is not filtered here. Never throws.
+ *
+ * The instruction is the first record of the transcript (the task) until the
+ * parent sends a follow-up with SendMessage; then it is that message, and
+ * `resumedAt` is when it arrived. `startedAt` stays the time of the first record.
+ * The first record is read from the head. The newest instruction is looked for in
+ * the last `tailBytes`, and further back when the tail has none, as sessionDetail
+ * does. `known` is what an earlier snapshot of the same file found, as
+ * `{ size, prompt }` with the `instruction` it returned as `prompt`: only the bytes
+ * written since then are scanned and the earlier instruction stands when they hold
+ * none. Without it the scan goes back up to 64 MiB. `size` in the result is the
+ * file size this call saw, for the caller to keep as the next `known`.
+ *
+ * The reply is the message of a `SubagentHandback` call (how a subagent reports)
+ * or else its newest text. `ended` says the run has finished, so none of its
+ * calls is still in flight and every `recent` entry is `pending: false`.
  *
  * @returns {{ prompt: { text: string, at: number|null }|null, reply: { text: string, at: number|null }|null,
  *             recent: Array<{ at: number|null, tool: string, target: string, pending: boolean }>,
- *             model: string|null, startedAt: number|null }}
+ *             model: string|null, startedAt: number|null, resumedAt: number|null,
+ *             instruction: { text: string, at: number|null, followUp: boolean }|null, size: number|null }}
  */
-export function subagentDetail({ transcript, tailBytes = AGENT_TAIL, headBytes = AGENT_HEAD } = {}) {
-  const empty = { prompt: null, reply: null, recent: [], model: null, startedAt: null };
+export function subagentDetail({
+  transcript, tailBytes = AGENT_TAIL, headBytes = AGENT_HEAD, known = null, chunkBytes = DEEP_CHUNK, deepLimit = DEEP_LIMIT, ended = false,
+} = {}) {
+  const empty = { prompt: null, reply: null, recent: [], model: null, startedAt: null, resumedAt: null, instruction: null, size: null };
   if (typeof transcript !== 'string' || transcript === '') return empty;
   let fd;
   try {
     fd = openSync(transcript, 'r');
     const size = fstatSync(fd).size;
     if (size <= 0) return empty;
-    const out = { ...empty };
+    const out = { ...empty, size };
 
+    let startedAt = null;
+    let firstPrompt = null;
     const head = readRange(fd, 0, Math.min(size, headBytes));
     const nl = head.indexOf(0x0a);
     // A first line that does not end inside what was read is cut: there is no first record.
@@ -342,15 +467,16 @@ export function subagentDetail({ transcript, tailBytes = AGENT_TAIL, headBytes =
       try {
         const entry = JSON.parse(head.toString('utf8', 0, nl === -1 ? head.length : nl));
         if (entry && typeof entry === 'object') {
-          out.startedAt = atOf(entry);
+          startedAt = atOf(entry);
           const text = promptOf(entry);
-          out.prompt = text === null ? null : { text, at: out.startedAt };
+          firstPrompt = text === null ? null : { text, at: startedAt };
         }
       } catch { /* a first line that is not JSON */ }
     }
 
     const tailStart = Math.max(0, size - tailBytes);
-    const lines = readRange(fd, tailStart, size - tailStart).toString('utf8').split('\n');
+    const tail = readRange(fd, tailStart, size - tailStart);
+    const lines = tail.toString('utf8').split('\n');
     if (tailStart > 0) lines.shift();
     const entries = [];
     for (const line of lines) {
@@ -361,8 +487,32 @@ export function subagentDetail({ transcript, tailBytes = AGENT_TAIL, headBytes =
         if (entry && typeof entry === 'object') entries.push(entry);
       } catch { /* partial or foreign line */ }
     }
-    out.reply = newestReply(entries);
+
+    let latest = null;
+    for (let i = entries.length - 1; i >= 0 && !latest; i--) {
+      const found = instructionOf(entries[i]);
+      if (found) latest = { ...found, at: atOf(entries[i]) };
+    }
+    if (!latest && tailStart > 0) {
+      const { found, resumable } = lookBack(fd, tail, tailStart, size, { known, chunkBytes, deepLimit }, AGENT_SCAN);
+      latest = found;
+      if (!latest && resumable && known.prompt && typeof known.prompt.text === 'string') {
+        latest = { text: known.prompt.text, at: Number.isFinite(known.prompt.at) ? known.prompt.at : null, followUp: known.prompt.followUp === true };
+      }
+    }
+    if (!latest && firstPrompt) latest = { ...firstPrompt, followUp: false };
+
+    const followUp = latest !== null && (latest.followUp === true
+      || (firstPrompt !== null && !(latest.text === firstPrompt.text && latest.at === firstPrompt.at)));
+    out.startedAt = startedAt;
+    if (latest) {
+      out.prompt = { text: latest.text, at: latest.at };
+      out.resumedAt = followUp ? latest.at : null;
+      out.instruction = { text: latest.text, at: latest.at, followUp };
+    }
+    out.reply = newestReport(entries);
     out.recent = recentCalls(entries);
+    if (ended) out.recent = out.recent.map((c) => ({ ...c, pending: false }));
     for (let i = entries.length - 1; i >= 0; i--) {
       const model = entries[i].type === 'assistant' ? entries[i].message?.model : null;
       if (typeof model === 'string' && model !== '' && model !== '<synthetic>') { out.model = model; break; }

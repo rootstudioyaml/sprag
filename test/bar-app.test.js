@@ -167,11 +167,38 @@ test('the Swift AgentRun decodes every key the CLI writes for a subagent, and De
   const run = src.match(/struct AgentRun: Decodable[^{]*\{([\s\S]*?)\n\}/);
   assert.ok(run, 'struct AgentRun is in the source');
   const cli = readFileSync(join(ROOT, 'src', 'agent-activity.js'), 'utf8');
-  const item = cli.match(/function agentsOf\(runs\) \{[\s\S]*?return \{([\s\S]*?)\n {4}\};/);
+  const item = cli.match(/function agentsOf\([^)]*\) \{[\s\S]*?return \{([\s\S]*?)\n {4}\};/);
   assert.ok(item, 'agentsOf builds the object in src/agent-activity.js');
   const keys = [...item[1].matchAll(/^\s*([A-Za-z]+)[,:]/gm)].map((m) => m[1]);
-  assert.deepEqual(keys, ['id', 'type', 'description', 'model', 'modelName', 'startedAt', 'lastAt', 'prompt', 'reply', 'recent']);
+  assert.deepEqual(keys, ['id', 'type', 'description', 'model', 'modelName', 'startedAt', 'resumedAt', 'lastAt', 'prompt', 'reply', 'recent']);
   for (const key of keys) assert.match(run[1], new RegExp(`\\blet ${key}: `), `AgentRun must decode ${key}`);
+});
+
+// The CLI marks every tool call still without a result as pending, and more than one can be in flight. Claude Code runs
+// queued calls in the order it made them and writes each result as it finishes, so the first pending call is the one
+// running and the ones behind it wait their turn. Measured 2026-12-12 over 810 transcripts: of 27,675 calls none was left
+// without a result once a new turn began, and of 10,459 results only 107 came back before an earlier call of the same turn.
+// Picking the last pending call showed a queued call as the current work for the whole 50 seconds a Bash ahead of it ran.
+// Every view picks the running call through inFlight(...).first.
+test('the Swift source never picks the last pending tool call as the one running', () => {
+  const src = readFileSync(BAR_SOURCE, 'utf8');
+  for (const form of ['last { $0.pending == true }', 'last(where: { $0.pending == true })']) {
+    assert.ok(!src.includes(form), `"${form}" picks a queued call; use inFlight(calls).first`);
+  }
+  assert.match(src, /func inFlight\(_ calls: \[ToolCall\]\?\) -> \[ToolCall\]/);
+});
+
+// resumedAt (when the parent sent a follow-up) and detail.endedAgents (runs that ended in the last minute) are newer than
+// the rest of the snapshot. An older CLI writes neither, so both decode as optionals: a required key would fail the whole
+// snapshot, and the dashboard would show no session at all.
+test('the Swift AgentRun decodes resumedAt and Detail decodes endedAgents as optionals', () => {
+  const src = readFileSync(BAR_SOURCE, 'utf8');
+  const detail = src.match(/struct Detail: Decodable \{([^\n]*)\}/);
+  assert.ok(detail, 'struct Detail is in the source');
+  assert.match(detail[1], /\blet endedAgents: \[AgentRun\]\?/, 'Detail must carry endedAgents: [AgentRun]? so an older snapshot decodes');
+  const run = src.match(/struct AgentRun: Decodable[^{]*\{([\s\S]*?)\n\}/);
+  assert.ok(run, 'struct AgentRun is in the source');
+  assert.match(run[1], /\blet resumedAt: Double\?/, 'AgentRun must carry resumedAt: Double? so an older snapshot decodes');
 });
 
 test('barPaths puts the binary under the build id and the state files in the data directory', () => {
