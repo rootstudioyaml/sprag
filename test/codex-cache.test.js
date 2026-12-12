@@ -74,9 +74,10 @@ test('policy estimates never claim an exact expiry or silently reuse Claude TTL 
   const s = await parseCodexSessionFile(f.file);
   assert.equal(codexCachePolicy('gpt-6-astra'), 1800);
   assert.equal(codexCachePolicy('gpt-5.6'), 1800);
-  // GPT-6.1 and GPT-6.2 also default to the 30-minute minimum ("GPT-5.6 and later").
-  for (const model of ['gpt-6.1-sol', 'gpt-6.1-terra', 'gpt-6.2-astra', 'gpt-6.2-sol']) assert.equal(codexCachePolicy(model), 1800, model);
-  for (const model of ['gpt-5.4', 'gpt-5.5', 'gpt-6.1-astra','claude-opus-5', 'provider/gpt-6-astra', 'unknown']) assert.equal(codexCachePolicy(model), null);
+  // GPT-6.1, GPT-6.2 and GPT-6.3 also default to the 30-minute minimum ("GPT-5.6 and later").
+  for (const model of ['gpt-6.1-sol', 'gpt-6.1-terra', 'gpt-6.2-astra', 'gpt-6.2-sol', 'gpt-6.3-astra']) assert.equal(codexCachePolicy(model), 1800, model);
+  // A name the pricing page does not list (gpt-6.3-sol on 2026-12-12) gets no policy until it does.
+  for (const model of ['gpt-5.4', 'gpt-5.5', 'gpt-6.1-astra', 'gpt-6.3-sol', 'claude-opus-5', 'provider/gpt-6-astra', 'unknown']) assert.equal(codexCachePolicy(model), null);
   assert.equal(codexCacheTimer(s, { now: now + 1000 }).text, 'Cache 29:59 (OpenAI 30m)');
   const gateway = { ...s, provider: 'litellm', cacheActivity: { ...s.cacheActivity, provider: 'litellm' } };
   assert.match(codexCacheTimer(gateway, { now }).text, /TTL unknown/);
