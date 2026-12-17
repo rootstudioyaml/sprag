@@ -19,6 +19,7 @@
 
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
+import { claudeConfigDir } from './paths.js';
 import { dirname, join } from 'node:path';
 import { codexUserDir } from './agent.js';
 import { userLanguage } from './config.js';
@@ -118,7 +119,7 @@ export function migrateLegacyPresetRules({ agent = 'claude' } = {}) {
  * block is left alone, since the user chose not to install the harness there.
  */
 export function ensurePresetImport() {
-  const file = join(homedir(), '.claude', 'CLAUDE.md');
+  const file = join(claudeConfigDir(), 'CLAUDE.md');
   let text;
   try { text = readFileSync(file, 'utf8'); } catch { return { file, added: false }; }
   const begin = text.indexOf(HARNESS_BLOCK_BEGIN);

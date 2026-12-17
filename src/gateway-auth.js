@@ -25,6 +25,7 @@ import { join, resolve, dirname } from 'node:path';
 import { homedir } from 'node:os';
 import { debug } from './debug.js';
 import { parseJsonText } from './json-text.js';
+import { claudeConfigDir, claudeJsonPath } from './paths.js';
 
 export const HELPER_TIMEOUT_MS = 10000;
 
@@ -50,7 +51,7 @@ export function gatewayBase(env = process.env) {
 export function isTrustedProject(cwd = process.cwd(), { home = homedir() } = {}) {
   let projects;
   try {
-    projects = JSON.parse(readFileSync(join(home, '.claude.json'), 'utf8'))?.projects;
+    projects = JSON.parse(readFileSync(claudeJsonPath({ home }), 'utf8'))?.projects;
   } catch {
     return false;
   }
@@ -88,7 +89,7 @@ export function keyFromApiKeyHelper(cwd = process.cwd()) {
     ...(isTrustedProject(cwd)
       ? [join(cwd, '.claude', 'settings.local.json'), join(cwd, '.claude', 'settings.json')]
       : []),
-    join(homedir(), '.claude', 'settings.json'),
+    join(claudeConfigDir(), 'settings.json'),
   ];
   for (const p of candidates) {
     let helper;
@@ -135,7 +136,7 @@ export function withClaudeSettingsEnv(env = process.env, { home = homedir() } = 
   if ((env.ANTHROPIC_BASE_URL || '').trim()) return env;
   let fromSettings;
   try {
-    fromSettings = parseJsonText(readFileSync(join(home, '.claude', 'settings.json'), 'utf8'))?.env;
+    fromSettings = parseJsonText(readFileSync(join(claudeConfigDir({ env, home }), 'settings.json'), 'utf8'))?.env;
   } catch {
     return env;
   }

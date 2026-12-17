@@ -27,7 +27,26 @@ const path = require('node:path');
 const os = require('node:os');
 
 const STATS_FILE = path.join(os.homedir(), '.claude', 'cache-stats.jsonl');
-const PROJECTS_DIR = path.join(os.homedir(), '.claude', 'projects');
+
+// CJS twin of claudeConfigDir() in src/paths.js (this file cannot import ESM):
+// $CLAUDE_CONFIG_DIR when it is a non-blank absolute path outside a Cowork
+// session folder (a leading ~/ is expanded), else ~/.claude. Claude Code writes
+// transcripts under that folder's projects/. test/claude-config-dir.test.js
+// compares the two for a set of inputs. Computed per call, not at load.
+function claudeProjectsDir(env, home) {
+  env = env || process.env;
+  home = home || os.homedir();
+  var custom = typeof env.CLAUDE_CONFIG_DIR === 'string' ? env.CLAUDE_CONFIG_DIR.trim() : '';
+  if (custom === '~') custom = home;
+  else if (custom.startsWith('~/') || custom.startsWith('~\\')) custom = path.join(home, custom.slice(2));
+  var cowork = custom.split(/[\\/]+/).indexOf('local-agent-mode-sessions') !== -1;
+  var dir = custom && path.isAbsolute(custom) && !cowork ? custom : path.join(home, '.claude');
+  return path.join(dir, 'projects');
+}
+module.exports = { claudeProjectsDir };
+// Loaded by a test (neither run as a script nor via `sprag --hook-run`): export
+// only. Without this the stdin read below would end the test process.
+if (require.main !== module && !process.argv.includes('--hook-run')) return;
 
 // Parse threshold from args
 let threshold = 0.7;
@@ -70,9 +89,10 @@ function resolveSessionFile() {
 
   // Method 2: scan projects directory (older versions)
   try {
-    const dirs = fs.readdirSync(PROJECTS_DIR);
+    const projectsDir = claudeProjectsDir();
+    const dirs = fs.readdirSync(projectsDir);
     for (const d of dirs) {
-      const fp = path.join(PROJECTS_DIR, d, `${sessionId}.jsonl`);
+      const fp = path.join(projectsDir, d, `${sessionId}.jsonl`);
       try {
         fs.statSync(fp);
         return fp;

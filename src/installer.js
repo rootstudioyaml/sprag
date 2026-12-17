@@ -21,6 +21,7 @@ import { join, dirname, resolve } from 'node:path';
 import { homedir } from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { claudeUserDir, userDataDir } from './paths.js';
+import { rememberClaudeConfigDir } from './claude-config-dirs.js';
 import { parseJsonText } from './json-text.js';
 
 /**
@@ -1512,7 +1513,7 @@ export function migrateLegacyCacheMonitorHook() {
 }
 
 export function installAll({ force = false } = {}) {
-  return {
+  const result = {
     skill: installSkill({ force }),
     statusline: installStatusline({ force }),
     sessionStartHook: installSessionStartHook(),
@@ -1525,4 +1526,8 @@ export function installAll({ force = false } = {}) {
     cacheMonitorMigration: migrateLegacyCacheMonitorHook(),
     legacy: removeLegacyCommand(),
   };
+  // Remember the config folder so the parser also reads this profile's transcripts
+  // when sprag later runs from another one. No-op for the default ~/.claude.
+  rememberClaudeConfigDir(claudeUserDir());
+  return result;
 }

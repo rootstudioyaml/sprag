@@ -295,14 +295,14 @@ export async function run({ args, hasFlag }) {
 
     if (sub === 'analyze') {
       // Run the analyzer once against the most recent session JSONL under
-      // ~/.claude/projects/ and dump the resulting state. Useful for users
+      // the Claude config dir's projects/ folder and dump the resulting state. Useful for users
       // who don't have the hook installed but want to see warnings.
       const analyzer = await import('../harness-analyzer.cjs');
       const { analyzeTranscript, writeState } = analyzer.default || analyzer;
       const { readdirSync, statSync } = await import('node:fs');
       const { join: pj } = await import('node:path');
-      const { homedir } = await import('node:os');
-      const dir = pj(homedir(), '.claude', 'projects');
+      const { claudeConfigDir } = await import('../paths.js');
+      const dir = pj(claudeConfigDir(), 'projects');
       let latest = null;
       let latestMtime = 0;
       try {

@@ -20,12 +20,10 @@ import { join, isAbsolute } from 'node:path';
 import { routingEnabled } from './routing-switch.js';
 import { definitions } from './delegation-agents.js';
 import { debug } from './debug.js';
+import { claudeConfigDir } from './paths.js';
 
-/** The directory Claude Code reads CLAUDE.md and agents from: CLAUDE_CONFIG_DIR, else ~/.claude. */
-export function claudeConfigDir({ env = process.env, home = homedir() } = {}) {
-  const custom = env && env.CLAUDE_CONFIG_DIR;
-  return custom ? String(custom) : join(home, '.claude');
-}
+/** The directory Claude Code reads CLAUDE.md and agents from: CLAUDE_CONFIG_DIR, else ~/.claude. Same function as paths.js. */
+export { claudeConfigDir };
 
 /** Paths of the `@...ratchet-model.md` import lines in a CLAUDE.md, with `~` expanded. Project-relative imports are skipped. */
 function modelRatchetImports(text, home) {

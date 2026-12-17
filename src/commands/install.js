@@ -20,6 +20,9 @@
 
 import { envVar } from '../env.js';
 import { debug } from '../debug.js';
+import { homedir } from 'node:os';
+import { join } from 'node:path';
+import { claudeConfigDir } from '../paths.js';
 
 /** Thrown when the user declines an optional step, so it is not reported as a failure. */
 class SkipStep extends Error {}
@@ -554,5 +557,13 @@ export async function run({ hasFlag }) {
     console.log(lang === 'ko'
       ? '버그 제보·기능 제안: https://github.com/rootstudioyaml/sprag/issues'
       : 'Bug reports & feature requests: https://github.com/rootstudioyaml/sprag/issues');
+    // The install followed CLAUDE_CONFIG_DIR, so other profiles are not set up yet.
+    const configDir = claudeConfigDir();
+    if (configDir !== join(homedir(), '.claude')) {
+      console.log('');
+      console.log(lang === 'ko'
+        ? `CLAUDE_CONFIG_DIR 폴더(${configDir})에 설치했습니다. 다른 프로필을 쓴다면 그 프로필에서도 sprag install 을 실행하십시오.`
+        : `Installed into CLAUDE_CONFIG_DIR (${configDir}). Run sprag install again in each other profile you use.`);
+    }
     return;
 }

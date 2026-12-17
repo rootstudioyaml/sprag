@@ -45,8 +45,8 @@
  */
 
 import { readFileSync } from 'node:fs';
-import { homedir } from 'node:os';
 import { join } from 'node:path';
+import { claudeConfigDir, claudeJsonPath } from './paths.js';
 
 /** The theme names Claude Code accepts, from its own settings enum. */
 export const THEME_NAMES = ['dark', 'light', 'light-daltonized', 'dark-daltonized', 'light-ansi', 'dark-ansi'];
@@ -107,7 +107,7 @@ const esc = ([r, g, b]) => `\x1b[38;2;${r};${g};${b}m`;
  * config is the default theme, never an error, because this feeds a statusline.
  */
 export function claudeTheme() {
-  for (const path of [join(homedir(), '.claude.json'), join(homedir(), '.claude', 'settings.json')]) {
+  for (const path of [claudeJsonPath(), join(claudeConfigDir(), 'settings.json')]) {
     try {
       const raw = JSON.parse(readFileSync(path, 'utf8'));
       const theme = raw && typeof raw.theme === 'string' ? raw.theme : null;

@@ -40,7 +40,8 @@ import { join } from 'node:path';
 import { createHash } from 'node:crypto';
 import { release as osRelease } from 'node:os';
 import { createRequire } from 'node:module';
-import { userDataDir, claudeUserDir } from './paths.js';
+import { userDataDir } from './paths.js';
+import { knownProjectsRoots } from './claude-config-dirs.js';
 import { writeStateFile } from './state-file.js';
 import { memberId, readMemberId } from './member-id.js';
 import { userLanguage } from './config.js';
@@ -673,7 +674,7 @@ export async function aggregateDaily({
 // integers and yes/no flags, so the message dedupes to a handful per machine.
 function noteNoRows({ seen, env, dir }) {
   try {
-    const projectsDir = existsSync(join(claudeUserDir(), 'projects'));
+    const projectsDir = knownProjectsRoots().some((d) => existsSync(d));
     const configDir = (process.env.CLAUDE_CONFIG_DIR || (env && env.CLAUDE_CONFIG_DIR)) ? 'set' : 'unset';
     recordDiag('team-sync:no-rows', new Error(
       `claude=${seen.claude} cowork=${seen.cowork} codex=${seen.codex} projectsDir=${projectsDir} configDir=${configDir} gateway=${gatewayBase(env) ? 'yes' : 'no'}`,

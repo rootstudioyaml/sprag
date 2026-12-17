@@ -14,6 +14,7 @@ import { parseJsonText } from '../json-text.js';
 import { routingEnabled } from '../routing-switch.js';
 import { signedUsd } from '../money.js';
 import { agentForRule, TIER_MODEL } from '../agents.js';
+import { claudeConfigDir } from '../paths.js';
 
 /**
  * Whether the user turned doc2md on.
@@ -24,8 +25,7 @@ import { agentForRule, TIER_MODEL } from '../agents.js';
  */
 function doc2mdHookRegistered() {
   try {
-    const { homedir } = require('node:os');
-    const settings = parseJsonText(readFileSync(join(homedir(), '.claude', 'settings.json'), 'utf8'));
+    const settings = parseJsonText(readFileSync(join(claudeConfigDir(), 'settings.json'), 'utf8'));
     return Object.values(settings?.hooks || {}).some((matchers) =>
       (matchers || []).some((m) =>
         (m.hooks || []).some((h) => typeof h.command === 'string' && h.command.includes('doc2md --hook')),

@@ -27,7 +27,7 @@ import {
   TEAM_RATCHET_IMPORT_RE,
   teamRatchetImportLine,
 } from './harness-templates.js';
-import { userDataDir } from './paths.js';
+import { userDataDir, claudeConfigDir } from './paths.js';
 import { writeStateFile, writeViaTmp } from './state-file.js';
 
 export { TEAM_RATCHET_IMPORT_RE, teamRatchetImportLine };
@@ -222,7 +222,7 @@ export function syncTeamRatchet({ agent = 'claude', lang = userLanguage(), dir =
  * Only the tool's own marked block is edited; a CLAUDE.md without it is left alone.
  */
 export function ensureTeamImport() {
-  const file = join(homedir(), '.claude', 'CLAUDE.md');
+  const file = join(claudeConfigDir(), 'CLAUDE.md');
   let text;
   try { text = readFileSync(file, 'utf8'); } catch { return { file, added: false, removed: false }; }
   const begin = text.indexOf(HARNESS_BLOCK_BEGIN);

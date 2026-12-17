@@ -12,6 +12,7 @@
 import { createRequire } from 'node:module';
 import { readdirSync, rmSync, existsSync, statSync } from 'node:fs';
 import { basename, join } from 'node:path';
+import { claudeConfigDir } from '../paths.js';
 
 const require = createRequire(import.meta.url);
 
@@ -24,9 +25,8 @@ const require = createRequire(import.meta.url);
  */
 function hookRegistered() {
   try {
-    const { homedir } = require('node:os');
     const settings = JSON.parse(
-      require('node:fs').readFileSync(join(homedir(), '.claude', 'settings.json'), 'utf8'),
+      require('node:fs').readFileSync(join(claudeConfigDir(), 'settings.json'), 'utf8'),
     );
     return (settings?.hooks?.PreToolUse || []).some((m) =>
       (m.hooks || []).some((h) => typeof h.command === 'string' && h.command.includes('doc2md --hook')),

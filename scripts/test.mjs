@@ -15,5 +15,9 @@ const files = readdirSync(dir).filter((f) => /\.test\.[cm]?js$/.test(f)).sort().
 // transcripts into the real data directory, so it is off for the run;
 // test/request-store.test.js turns it back on inside a temp data directory.
 const env = { ...process.env, SPRAG_NO_REQUEST_STORE: '1' };
+// A developer shell that sets CLAUDE_CONFIG_DIR would send every test that reads or writes the
+// Claude config folder (settings.json, CLAUDE.md, projects/) to the real one. Test files run as
+// children, so dropping it from the env they inherit is enough; tests that need it set it themselves.
+delete env.CLAUDE_CONFIG_DIR;
 const r = spawnSync(process.execPath, ['--test', ...process.argv.slice(2), ...files], { stdio: 'inherit', env });
 process.exit(r.status ?? 1);

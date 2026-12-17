@@ -3,15 +3,13 @@ import { once } from 'node:events';
 import { readdir, stat } from 'node:fs/promises';
 import { transcriptLines } from './transcript-lines.js';
 import { join, isAbsolute, basename } from 'node:path';
-import { homedir } from 'node:os';
 import { loadCache, getCached, putCached, saveCache, getCachedSince, putCachedSince } from './session-cache.js';
 import { resolveModelAlias, isGatewayModelId, explainUnresolved, UNKNOWN_MODEL } from './model-alias.js';
 import { diagActive, recordDiag } from './diag-log.js';
 import { LONG_PROMPT_THRESHOLD } from './cost.js';
 import { storeEligible, readStore, writeStore, hashBefore } from './request-store.js';
 import { debug } from './debug.js';
-
-const CLAUDE_DIR = join(homedir(), '.claude', 'projects');
+import { knownProjectsRoots } from './claude-config-dirs.js';
 
 /**
  * Keys LiteLLM adds when it rewrites a Bedrock response into Anthropic shape.
@@ -538,13 +536,29 @@ export async function getLastUserMessageTime(filePath) {
 }
 
 /**
- * Discover all session JSONL files under ~/.claude/projects/
+ * Discover all session JSONL files under the projects/ folder of every Claude
+ * config dir this machine uses (~/.claude, $CLAUDE_CONFIG_DIR, and the folders
+ * `sprag install` remembered; see claude-config-dirs.js).
  *
- * `options.root` scans another projects directory (Cowork keeps one per session);
- * `options.now` is the clock the `days` cutoff counts back from.
+ * `options.root` scans that one projects directory only (Cowork keeps one per
+ * session); `options.now` is the clock the `days` cutoff counts back from.
  */
 export async function discoverSessionFiles(options = {}) {
-  const { projectFilter, days = 30, excludeSessionPath, root = CLAUDE_DIR, now = Date.now() } = options;
+  if (options.root) return discoverInRoot(options.root, options);
+  const files = [];
+  const seen = new Set();
+  for (const root of knownProjectsRoots()) {
+    for (const f of await discoverInRoot(root, options)) {
+      if (seen.has(f.path)) continue;
+      seen.add(f.path);
+      files.push(f);
+    }
+  }
+  return dedupeSessionFiles(files).sort((a, b) => a.mtime - b.mtime);
+}
+
+async function discoverInRoot(root, options) {
+  const { projectFilter, days = 30, excludeSessionPath, now = Date.now() } = options;
   const cutoff = now - days * 24 * 60 * 60 * 1000;
   const files = [];
   // Resolve the excluded session to an absolute path so equality checks are exact.

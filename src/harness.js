@@ -30,6 +30,7 @@ import { writePrivateFile } from './private-file.js';
 import { routingEnabled, routingOffRatchetText } from './routing-switch.js';
 import { codexUserDir } from './agent.js';
 import { ratchetPresetEntries } from './presets-source.js';
+import { claudeConfigDir } from './paths.js';
 
 const require = createRequire(import.meta.url);
 function readHarnessState() {
@@ -93,11 +94,13 @@ function initialRatchet(agent) {
   return agent === 'codex' ? '# Codex Ratchet Rules\n\n## Rules\n\n' : harnessRatchetMdInitial();
 }
 
-// Global harness lives in ~/.claude/CLAUDE.md — Claude Code loads this for every
-// project, so a global init makes the 5 harness sections apply everywhere
-// (mirrors the project/global split that ratchet.md already has).
+// Global harness lives in the Claude config dir's CLAUDE.md (~/.claude, or
+// $CLAUDE_CONFIG_DIR) — Claude Code loads this for every project, so a global
+// init makes the 5 harness sections apply everywhere (mirrors the
+// project/global split that ratchet.md already has). The ratchet files stay in
+// ~/.claude: the block imports them by that absolute `@~/.claude/...` path.
 function globalClaudeMdPath() {
-  return join(homedir(), '.claude', 'CLAUDE.md');
+  return join(claudeConfigDir(), 'CLAUDE.md');
 }
 
 function resolveClaudeMdPath(scope, root) {
@@ -530,7 +533,7 @@ export function contextWeightStatus({ root = findProjectRoot() } = {}) {
   try {
     out.hasClaudeIgnore = existsSync(join(root, '.claudeignore'));
   } catch { /* fs error → treat as absent */ }
-  for (const file of [join(root, 'CLAUDE.md'), join(homedir(), '.claude', 'CLAUDE.md')]) {
+  for (const file of [join(root, 'CLAUDE.md'), globalClaudeMdPath()]) {
     try {
       if (!existsSync(file)) continue;
       const bytes = statSync(file).size;

@@ -38,7 +38,7 @@ import { modelOf, isImplementingAgent } from './agents.js';
 import { routingEnabled, delegationGrade, normalizeDelegationGrade } from './routing-switch.js';
 import { isJudgementDelegation, SAVING_GRADE_KINDS } from './judgement-prompt.js';
 import { recordGradeAction } from './grade-counts.js';
-import { userDataDir } from './paths.js';
+import { userDataDir, claudeConfigDir } from './paths.js';
 import { enqueueSubagentContext } from './subagent-context.js';
 
 const packageRoot = join(dirname(fileURLToPath(import.meta.url)), '..');
@@ -118,7 +118,7 @@ function ratchetImportMissing(home = homedir()) {
   // failed Read spends one of its capped tool calls — the opposite of what
   // this feature is for.
   if (!existsSync(ratchetPath(home))) return false;
-  const claudeMdPath = join(home, '.claude', 'CLAUDE.md');
+  const claudeMdPath = join(claudeConfigDir({ home }), 'CLAUDE.md');
   if (!existsSync(claudeMdPath)) return false;
   try {
     const text = readFileSync(claudeMdPath, 'utf8');

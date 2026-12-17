@@ -13,8 +13,8 @@
 
 import { execFile } from 'node:child_process';
 import { existsSync, readdirSync, realpathSync, statSync } from 'node:fs';
-import { basename, join } from 'node:path';
-import { claudeUserDir } from '../paths.js';
+import { basename, join, isAbsolute } from 'node:path';
+import { claudeConfigDir as pathsClaudeConfigDir, isCoworkConfigDir } from '../paths.js';
 import { CLI_ENTRY } from '../cli-entry.js';
 
 const RENDER_TIMEOUT_MS = 4000;
@@ -23,12 +23,16 @@ const MIN_INTERVAL_S = 1;
 const PASSTHROUGH_FLAGS = ['--no-color', '--icon', '--verbose', '--single-line'];
 
 /**
- * Where Claude Code keeps its config. paths.js claudeUserDir() ignores
- * CLAUDE_CONFIG_DIR, but a host that sets it (Cowork, T3 profiles) writes its
- * transcripts there, so the panel has to look there first.
+ * Where Claude Code keeps its config, for reading the running session's files.
+ * A host that sets CLAUDE_CONFIG_DIR (Cowork, T3 profiles) writes its
+ * transcripts there. paths.js claudeConfigDir() skips Cowork session folders so
+ * that installs never land in a throwaway folder, but a reader has to follow
+ * them, so an absolute Cowork folder is returned as is here.
  */
 export function claudeConfigDir(env = process.env) {
-  return env.CLAUDE_CONFIG_DIR || claudeUserDir();
+  const raw = env && typeof env.CLAUDE_CONFIG_DIR === 'string' ? env.CLAUDE_CONFIG_DIR.trim() : '';
+  if (raw && isAbsolute(raw) && isCoworkConfigDir(raw)) return raw;
+  return pathsClaudeConfigDir({ env });
 }
 
 /** Claude Code names a project's transcript directory after its cwd, every non-alphanumeric char turned into '-'. */

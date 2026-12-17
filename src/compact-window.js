@@ -28,7 +28,7 @@
 
 import { readFileSync, writeFileSync, existsSync, mkdirSync } from 'node:fs';
 import { join, dirname } from 'node:path';
-import { homedir } from 'node:os';
+import { claudeConfigDir } from './paths.js';
 import { execFileSync } from 'node:child_process';
 import { debug } from './debug.js';
 import { writePrivateFile } from './private-file.js';
@@ -98,7 +98,7 @@ export const RECOMMENDED_WINDOW = 500_000;
 const ONE_M_RE = /\[1m\]|context-1m|1m-context/i;
 
 export function userSettingsPath() {
-  return join(homedir(), '.claude', 'settings.json');
+  return join(claudeConfigDir(), 'settings.json');
 }
 
 export function projectSettingsPaths(root) {
