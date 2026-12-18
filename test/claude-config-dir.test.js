@@ -77,7 +77,7 @@ test('isCoworkConfigDir matches the session folder with either separator and not
 });
 
 test('claudeJsonPath: <dir>/.claude.json with a config folder, <home>/.claude.json without', () => {
-  assert.equal(claudeJsonPath({ env: { CLAUDE_CONFIG_DIR: '/home/me/.claude-work' }, home: FAKE_HOME }), '/home/me/.claude-work/.claude.json');
+  assert.equal(claudeJsonPath({ env: { CLAUDE_CONFIG_DIR: '/home/me/.claude-work' }, home: FAKE_HOME }), join('/home/me/.claude-work', '.claude.json'));
   assert.equal(claudeJsonPath({ env: {}, home: FAKE_HOME }), join(FAKE_HOME, '.claude.json'));
   assert.equal(claudeJsonPath({ env: { CLAUDE_CONFIG_DIR: 'rel' }, home: FAKE_HOME }), join(FAKE_HOME, '.claude.json'));
   assert.equal(claudeJsonPath({ env: { CLAUDE_CONFIG_DIR: COWORK }, home: FAKE_HOME }), join(FAKE_HOME, '.claude.json'));
