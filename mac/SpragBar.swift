@@ -18,6 +18,12 @@ import SwiftUI
 import Darwin
 import IOKit
 
+// The macOS 27.2 SDK declares a SwiftUI `State()` macro beside the `State` property wrapper, and Command Line Tools 27.2
+// ship no SwiftUIMacros plugin. A bare `@State` then resolves to the macro, cannot expand, and the build fails (issue #23).
+// Naming the wrapper type through this alias keeps the attribute a property wrapper on every SDK. Write `@SpragState`,
+// never `@State`; test/bar-app.test.js checks this.
+typealias SpragState = SwiftUI.State
+
 // ---------- data ----------
 struct Win: Decodable { let key: String; let label: String; let usedPct: Double; let resetsAt: Double? }
 struct Limits: Decodable { let plan: String?; let windows: [Win]; let at: Double? }
@@ -1952,7 +1958,7 @@ struct HoverStyle: ButtonStyle {
 }
 struct HoverWash: View {
     let c: ButtonStyleConfiguration; let radius: CGFloat; let grow: CGFloat; let lit: Bool; let off: Bool
-    @State private var over = false
+    @SpragState private var over = false
     @Environment(\.isEnabled) private var enabled
     var body: some View {
         let live = enabled && !off
@@ -1966,7 +1972,7 @@ struct HoverWash: View {
 /** A whole area that can be pressed and may hold buttons of its own (a button inside a button does not get its clicks). Same hover wash and pointer as HoverStyle. */
 struct Pressable<Content: View>: View {
     var radius: CGFloat = 8; var lit = false; let action: () -> Void; @ViewBuilder var content: Content
-    @State private var over = false
+    @SpragState private var over = false
     var body: some View {
         content.overlay(RoundedRectangle(cornerRadius: radius).fill(Color.primary.opacity((over || lit) ? 0.09 : 0)).allowsHitTesting(false))
             .overlay(RoundedRectangle(cornerRadius: radius).stroke(Color.primary.opacity((over || lit) ? 0.45 : 0), lineWidth: 1).allowsHitTesting(false))
@@ -2205,7 +2211,7 @@ struct HeightKey: PreferenceKey { static var defaultValue: CGFloat = 0; static f
 /** A scroll view as tall as its content, up to a limit. A scroll view has no height of its own, so the content is measured. */
 struct FitScroll<Content: View>: View {
     let limit: CGFloat; var still = false; @ViewBuilder var content: Content
-    @State private var height: CGFloat = 160
+    @SpragState private var height: CGFloat = 160
     var body: some View {
         if still { content } else {
             ScrollView { content.background(GeometryReader { g in Color.clear.preference(key: HeightKey.self, value: g.size.height) }) }
@@ -2964,16 +2970,16 @@ struct DashboardView: View {
     var lit: Int? = nil     // draw this session's tile as if the pointer were on it, for a capture
     var forcedDetail: Bool? = nil   // a capture says whether the machine detail is open; the window remembers it
     @AppStorage("dashMachineDetail") private var detail = false
-    @State private var selected: Int?
+    @SpragState private var selected: Int?
     /** A subagent picked for the inspector: its session and its id. */
     struct AgentPick: Equatable { let pid: Int; let id: String }
     // The subagent whose page the inspector shows; it counts only while its session is the selected one.
-    @State private var agentPick: AgentPick?
-    @State private var hoverPid: Int?            // the session whose row in a largest-users list is under the pointer
-    @State private var busyLeft: Set<String> = [] // leftover lines with an open connection: left unticked, something may be using them
-    @State private var cleaning = false          // the leftover plate is showing its clean-up choices
-    @State private var picked: Set<String> = []
-    @State private var cleanNote = ""
+    @SpragState private var agentPick: AgentPick?
+    @SpragState private var hoverPid: Int?            // the session whose row in a largest-users list is under the pointer
+    @SpragState private var busyLeft: Set<String> = [] // leftover lines with an open connection: left unticked, something may be using them
+    @SpragState private var cleaning = false          // the leftover plate is showing its clean-up choices
+    @SpragState private var picked: Set<String> = []
+    @SpragState private var cleanNote = ""
     @Environment(\.colorScheme) private var scheme
     private var showDetail: Bool { still ? (forcedDetail ?? false) : detail }
     init(model: Model, ui: DashUI = DashUI(), still: Bool = false, preselect: Int? = nil, agent: String? = nil, width: CGFloat = 1480, lit: Int? = nil, cleaning: Bool = false, detail: Bool? = nil) { self.model = model; self.ui = ui; self.still = still; self.stillWidth = width; self.lit = lit; self.forcedDetail = detail; if cleaning { let ids = model.leftoverItems.map { $0.id }.filter { !model.leftoverShared.contains($0) }; let busy = model.leftoverBusy(ids); _cleaning = State(initialValue: true); _busyLeft = State(initialValue: busy); _picked = State(initialValue: Set(ids.filter { !busy.contains($0) })) }; _selected = State(initialValue: preselect); if let p = preselect, let a = agent { _agentPick = State(initialValue: AgentPick(pid: p, id: a)) } }

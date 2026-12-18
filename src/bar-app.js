@@ -42,7 +42,26 @@ const BUILD_TIMEOUT_MS = 5 * 60 * 1000;
 /** Compile errors that a second try fixes. A build that failed this way is not held back for a day. */
 const TRANSIENT_ERROR = /was modified during the build/i;
 const ERROR_TAIL = 600;
+const FIRST_ERROR_MAX = 240;
 const BINARY_NAME = 'sprag-bar';
+
+/**
+ * What a failed swiftc run leaves in the build state: the end of stderr, led by
+ * the first `error:` line when the end does not include it. The first error is
+ * usually the cause and later ones follow from it (issue #23: a macro that could
+ * not expand showed up only as "self is immutable" a thousand lines later).
+ * The result stays within ERROR_TAIL characters.
+ */
+export function compileError(stderr, status) {
+  const text = String(stderr ?? '').trim();
+  if (!text) return `swiftc exited with status ${status}`;
+  const tail = text.slice(-ERROR_TAIL);
+  const first = text.split('\n').find((line) => /\berror:/.test(line))?.trim();
+  if (!first || tail.includes(first)) return tail;
+  const head = first.length > FIRST_ERROR_MAX ? `${first.slice(0, FIRST_ERROR_MAX - 1)}…` : first;
+  const sep = '\n…\n';
+  return `${head}${sep}${text.slice(-(ERROR_TAIL - head.length - sep.length))}`;
+}
 
 export const LAUNCHER_NAME = 'Sprag Bar.app';
 export const LAUNCHER_ID = 'io.sprag.bar-launcher';
@@ -254,7 +273,7 @@ export function buildBar(deps = {}) {
         timeout: BUILD_TIMEOUT_MS, stdio: 'pipe', windowsHide: true, maxBuffer: 16 * 1024 * 1024,
       });
       if (r.error) error = r.error.code === 'ETIMEDOUT' ? 'timeout after 5 minutes' : String(r.error.message ?? r.error);
-      else if (r.status !== 0) error = String(r.stderr ?? '').trim().slice(-ERROR_TAIL) || `swiftc exited with status ${r.status}`;
+      else if (r.status !== 0) error = compileError(r.stderr, r.status);
       if (error && TRANSIENT_ERROR.test(error)) transient = true;
     }
     try { rmSync(srcDir, { recursive: true, force: true }); } catch { /* a stray copy is only disk space */ }

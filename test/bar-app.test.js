@@ -17,6 +17,7 @@ import {
   barPaths,
   barRunning,
   buildBar,
+  compileError,
   ensureBar,
   findSwiftc,
   installLauncher,
@@ -135,6 +136,17 @@ test('drawing closures handed to NSImage(size:flipped:) stay short enough for Sw
     if (j - i + 1 > MAX_LINES) long.push(`SpragBar.swift:${i + 1} (${j - i + 1} lines)`);
   });
   assert.deepEqual(long, [], 'move the drawing into a function and call it from the closure');
+});
+
+// Issue #23: the macOS 27.2 SDK declares a SwiftUI `State()` macro, and Command Line Tools 27.2 have no SwiftUIMacros
+// plugin to expand it. A bare `@State` resolves to that macro and the whole app fails to compile on a Mac without Xcode.
+test('the Swift source writes @SpragState, never a bare @State', () => {
+  const code = readFileSync(BAR_SOURCE, 'utf8').split('\n')
+    .map((line, i) => [i + 1, line.replace(/\/\/.*$/, '')]);
+  const bare = code.filter(([, line]) => /@(SwiftUI\.)?State\b/.test(line)).map(([n, line]) => `${n}: ${line.trim()}`);
+  assert.deepEqual(bare, []);
+  assert.ok(code.some(([, line]) => /^typealias SpragState = SwiftUI\.State\s*$/.test(line)), 'the alias is declared');
+  assert.ok(code.some(([, line]) => /@SpragState\b/.test(line)), 'the alias is in use');
 });
 
 // A SwiftUI animation with repeatForever redraws the whole window on every frame, and it kept doing so after the dashboard
@@ -531,6 +543,28 @@ test('buildBar records the last 600 characters of stderr when swiftc fails', (t)
   assert.equal(state.error, r.error);
   assert.equal(existsSync(paths.binary), false);
   assert.equal(existsSync(paths.buildLock), false, 'the lock is released on failure too');
+});
+
+test('buildBar keeps the first error line when the stderr tail cuts it off', (t) => {
+  const { deps, paths } = setup(t);
+  const first = "SpragBar.swift:1814:24: error: external macro implementation type 'SwiftUIMacros.StateMacro' could not be found";
+  const stderr = `${first}\n${'note: context\n'.repeat(100)}SpragBar.swift:3335:9: error: cannot assign to property: 'self' is immutable`;
+  const r = buildBar({ ...deps, run: compiler({ fail: stderr }) });
+  assert.equal(r.ok, false);
+  assert.ok(r.error.startsWith(`${first}\n…\n`), r.error);
+  assert.ok(r.error.endsWith("'self' is immutable"));
+  assert.ok(r.error.length <= 600);
+  assert.equal(JSON.parse(readFileSync(paths.buildState, 'utf8')).error, r.error);
+});
+
+test('compileError shortens a very long first error and falls back to the exit status', () => {
+  const long = `x.swift:1:1: error: ${'a'.repeat(500)}`;
+  const out = compileError(`${long}\n${'b'.repeat(1000)}`, 1);
+  assert.ok(out.length <= 600);
+  assert.equal(out.split('\n…\n')[0].length, 240);
+  assert.ok(out.endsWith('b'));
+  assert.equal(compileError('', 3), 'swiftc exited with status 3');
+  assert.equal(compileError('error: short', 1), 'error: short');
 });
 
 test('buildBar compiles a copy, so a reinstall that rewrites the package source mid-build does not break it (#21)', (t) => {
