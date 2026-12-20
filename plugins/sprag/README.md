@@ -11,7 +11,7 @@ claude plugin marketplace add rootstudioyaml/sprag --sparse .claude-plugin plugi
 claude plugin install sprag@sprag
 ```
 
-`--sparse` fetches the two plugin directories only. Without it the command clones the whole repository, which also holds the website and its videos (about 80 MB).
+`--sparse` fetches the two plugin directories only, about 1 MB on disk. Without it the command clones the whole repository, which also holds the website and its videos, and leaves about 190 MB on disk.
 
 Then, in a Claude Code session:
 
