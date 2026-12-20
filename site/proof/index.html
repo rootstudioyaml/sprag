@@ -44,9 +44,58 @@
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
 <link href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600&family=Geist+Mono:wght@400;500&family=Noto+Sans+KR:wght@400;500;600&display=swap" rel="stylesheet" />
 <meta name="robots" content="index, follow" />
-<link rel="stylesheet" href="proof.css?v=18" />
+<link rel="stylesheet" href="proof.css?v=19" />
 <link rel="stylesheet" href="/assets/tokens.css" />
 <link rel="stylesheet" href="/assets/site-header.css?v=4" />
+<!-- proof-ld:start -->
+<script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@type": "Dataset",
+  "name": "Sprag Proof Lab replay results",
+  "description": "Sprag Proof Lab replays real Claude Code requests twice, once done by the main Opus session itself and once handed off by Sprag to the model and effort that fits, then grades the answers without knowing which run produced them.",
+  "url": "https://sprag.io/proof/",
+  "creator": {
+    "@type": "Organization",
+    "name": "Sprag",
+    "url": "https://sprag.io/"
+  },
+  "license": "https://www.apache.org/licenses/LICENSE-2.0",
+  "variableMeasured": [
+    {
+      "@type": "PropertyValue",
+      "name": "Token reduction from converting documents to Markdown",
+      "value": 89,
+      "unitText": "percent"
+    },
+    {
+      "@type": "PropertyValue",
+      "name": "Cost reduction on handed-off code writing",
+      "value": 58,
+      "unitText": "percent"
+    },
+    {
+      "@type": "PropertyValue",
+      "name": "Cost reduction on handed-off lookups and command runs",
+      "value": 56,
+      "unitText": "percent"
+    },
+    {
+      "@type": "PropertyValue",
+      "name": "Jobs replayed",
+      "value": 68,
+      "unitText": "jobs"
+    },
+    {
+      "@type": "PropertyValue",
+      "name": "Handed-off answers used as returned",
+      "value": 31,
+      "unitText": "jobs"
+    }
+  ]
+}
+</script>
+<!-- proof-ld:end -->
 </head>
 <body>
 <header class="site-hdr">
@@ -90,7 +139,18 @@
 <div class="wrap">
   <div class="hero">
     <h1 data-k="p.h1">Proof lab</h1>
-    <p class="lede lede-h" id="h1n"></p>
+    <p class="lede lede-h" id="h1n">The same work for less. Measured by running real jobs again.</p>
+    <!-- proof-summary:start -->
+    <div class="static-summary" id="static-summary">
+      <p>Sprag Proof Lab replays real Claude Code requests twice, once done by the main Opus session itself and once handed off by Sprag to the model and effort that fits, then grades the answers without knowing which run produced them.</p>
+      <ul>
+        <li>Document reading: converting 29 real documents (pptx, docx, pdf and others) to Markdown before the model read them cut the tokens by 89%, from 1,107,110 to 125,153.</li>
+        <li>Code writing: across 17 implementations, handing the code to a Sonnet worker cost 58% less than Opus writing it. Tests passed in 15 of the handed-off runs and in 16 when Opus wrote the code itself.</li>
+        <li>Lookups and command runs: Sprag handed off 34 of 68 replayed jobs. Those 34 cost 56% less ($10.27 against $23.43 on Opus); 31 answers were used as they came back, 3 were incomplete and 0 were wrong.</li>
+        <li>All 68 jobs together cost 22% less with Sprag. 65 answers were usable as they were, against 66 when the main session did everything itself.</li>
+      </ul>
+    </div>
+    <!-- proof-summary:end -->
     <div class="hero-stats" id="stats"></div>
     <div class="diagram" id="diagram"></div>
     <section class="live" id="live" aria-labelledby="live-h" hidden></section>
@@ -163,7 +223,7 @@
   </div>
 </footer>
 
-<script src="proof.js?v=27"></script>
+<script src="proof.js?v=28"></script>
 <script src="/assets/lang-links.js"></script>
 <script src="/assets/theme-toggle.js" defer></script>
 </body>

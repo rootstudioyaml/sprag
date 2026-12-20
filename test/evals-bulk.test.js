@@ -625,5 +625,5 @@ test('proof.js result, fold, docs and impl strings exist in en and ko with match
   assert.ok(at('docs') > at('d-docs') && at('docs') < at('d-impl'));
   assert.ok(at('impl') > at('d-impl') && at('impl') < at('d-route'));
   assert.ok(at('up') > at('d-up') && at('up') < at('method'));
-  assert.match(html, /proof\.js\?v=27/);
+  assert.match(html, /proof\.js\?v=28/);
 });

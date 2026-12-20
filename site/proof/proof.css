@@ -28,6 +28,10 @@ h2{font-size:20px;font-weight:600;letter-spacing:-.02em}
 .eyebrow{font:500 12px/1 var(--mono);letter-spacing:.08em;text-transform:uppercase;color:var(--accent2);margin-bottom:14px}
 .lede{color:var(--ink);font-size:15.5px;margin-top:14px;text-wrap:pretty}
 .lede2{color:var(--dim);font-size:14px;margin-top:8px}
+.static-summary{color:var(--ink);font-size:15.5px;line-height:1.7;max-width:68ch;margin-top:14px;text-wrap:pretty}
+.static-summary[hidden]{display:none}
+.static-summary ul{margin:10px 0 0;padding-left:1.2em}
+.static-summary li{margin-top:6px}
 .lede.lede-h{font-size:26px;font-weight:600;line-height:1.35;letter-spacing:-.02em}
 .hero-stats{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px;margin-top:18px}
 .hero-stats:empty,#stats:empty{display:none}

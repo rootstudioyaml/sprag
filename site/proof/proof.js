@@ -519,6 +519,9 @@
     }
     var hd = banner && banner.handed;
     if (hd) st.appendChild(tile('−' + hd.savedPct + '%', t('t.look.l'), t('t.look.s')({ n: hd.n, ok: hd.ok }), '#d-route'));
+    /* the static summary in index.html is for crawlers that do not run this script; the tiles say the same numbers in both languages, so hide it once any tile is drawn */
+    var ss = $('static-summary');
+    if (ss) ss.hidden = st.children.length > 0;
   }
 
   /* what the implementation rounds say in total: the draft handed to Sonnet against Opus doing it, summed over the rounds that have both rows */

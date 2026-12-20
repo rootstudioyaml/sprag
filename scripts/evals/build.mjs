@@ -8,6 +8,8 @@
  *   evals/bulk.json (optional)      graded bulk-round aggregates from scripts/evals/bulk.mjs
  *   evals/bulk-notes.json (optional) method and partial-mark notes shown with the bulk block
  *     -> site/proof/data.json        the /proof/ page
+ *     -> site/proof/banner.json      the home page banner totals
+ *     -> site/proof/index.html       static summary and JSON-LD between the proof-summary and proof-ld markers
  *     -> evals/summary.json          compact summary shipped in the npm package
  *     -> evals/SUMMARY.md            table for GitHub readers
  *     -> README.md, README.ko.md     evidence block between the sprag:evidence markers
@@ -20,6 +22,7 @@
 import { readFileSync, writeFileSync, readdirSync, existsSync, mkdirSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { proofFacts, applyProofStatic } from './proof-static.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 export const DEFAULT_REPO_ROOT = join(HERE, '..', '..');
@@ -453,7 +456,14 @@ export function generate({ repoRoot = DEFAULT_REPO_ROOT, evalsDir = join(repoRoo
   if (siteData.bulk && existsSync(bulkNotesPath)) siteData.bulk.notes = readJson(bulkNotesPath);
   files.set(join(repoRoot, 'site', 'proof', 'data.json'), serializeSite(siteData));
   // The home page banner needs five totals, not the whole 480 KB data.json.
-  files.set(join(repoRoot, 'site', 'proof', 'banner.json'), serializePretty(buildBanner(siteData)));
+  const bannerText = serializePretty(buildBanner(siteData));
+  files.set(join(repoRoot, 'site', 'proof', 'banner.json'), bannerText);
+  // Crawlers that skip JavaScript read the summary and JSON-LD written into the proof page.
+  const proofIndex = join(repoRoot, 'site', 'proof', 'index.html');
+  if (existsSync(proofIndex)) {
+    const facts = proofFacts({ banner: JSON.parse(bannerText), data: JSON.parse(serializeSite(siteData)) });
+    files.set(proofIndex, applyProofStatic(readFileSync(proofIndex, 'utf8'), facts));
+  }
   files.set(join(evalsDir, 'summary.json'), serializePretty(summary));
   files.set(join(evalsDir, 'SUMMARY.md'), buildSummaryMd(summary, corpus.conditions));
 

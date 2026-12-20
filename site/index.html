@@ -1015,6 +1015,37 @@
       "name": "Sprag",
       "inLanguage": ["en", "ko"],
       "publisher": { "@id": "https://sprag.io/#author" }
+    },
+    {
+      "@type": "FAQPage",
+      "@id": "https://sprag.io/#faq",
+      "mainEntity": [
+        {
+          "@type": "Question",
+          "name": "Is this the same tool as claude-token-saver?",
+          "acceptedAnswer": { "@type": "Answer", "text": "Yes. The current npm package is sprag-cli. The old claude-token-saver package is deprecated; existing configuration is preserved when you migrate." }
+        },
+        {
+          "@type": "Question",
+          "name": "Does it call an LLM or need an API key?",
+          "acceptedAnswer": { "@type": "Answer", "text": "Local Claude Code and Codex log analysis needs no API key or extra model calls. Optional Codex budget and price lookups contact your configured LiteLLM endpoint with its existing credentials. Session content is not uploaded." }
+        },
+        {
+          "@type": "Question",
+          "name": "Will it change how I prompt?",
+          "acceptedAnswer": { "@type": "Answer", "text": "No. It installs hooks and a statusline once, then works from what you already do. Rules, delegation, and warnings show up inside your normal sessions." }
+        },
+        {
+          "@type": "Question",
+          "name": "Where do the savings numbers come from?",
+          "acceptedAnswer": { "@type": "Answer", "text": "The historical figures above come from Claude Code. Codex keeps a separate ledger for Sprag-routed child runs with matching provider prices. Both compare the same observed tokens at two rates: an estimate, not a billing measurement. Missing prices remain unknown." }
+        },
+        {
+          "@type": "Question",
+          "name": "Does Codex use the same statusline?",
+          "acceptedAnswer": { "@type": "Answer", "text": "Codex gets a companion terminal panel or an inline tmux layout. Its native footer does not execute shell commands. See the Codex guide for setup, hook trust, and platform differences." }
+        }
+      ]
     }
   ]
 }
