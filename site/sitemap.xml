@@ -2,7 +2,7 @@
 <urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9" xmlns:xhtml="http://www.w3.org/1999/xhtml">
   <url>
     <loc>https://sprag.io/</loc>
-    <lastmod>2026-11-13</lastmod>
+    <lastmod>2026-12-20</lastmod>
     <changefreq>weekly</changefreq>
     <priority>1.0</priority>
     <xhtml:link rel="alternate" hreflang="en" href="https://sprag.io/?lang=en"/>
@@ -25,7 +25,7 @@
   </url>
   <url>
     <loc>https://sprag.io/docs/codex/</loc>
-    <lastmod>2026-10-18</lastmod>
+    <lastmod>2026-11-14</lastmod>
     <changefreq>monthly</changefreq>
     <priority>0.6</priority>
     <xhtml:link rel="alternate" hreflang="en" href="https://sprag.io/docs/codex/"/>
@@ -34,7 +34,7 @@
   </url>
   <url>
     <loc>https://sprag.io/docs/ko/codex/</loc>
-    <lastmod>2026-10-18</lastmod>
+    <lastmod>2026-11-14</lastmod>
     <changefreq>monthly</changefreq>
     <priority>0.6</priority>
     <xhtml:link rel="alternate" hreflang="en" href="https://sprag.io/docs/codex/"/>
@@ -43,7 +43,7 @@
   </url>
   <url>
     <loc>https://sprag.io/docs/statusline/</loc>
-    <lastmod>2026-11-07</lastmod>
+    <lastmod>2026-12-04</lastmod>
     <changefreq>monthly</changefreq>
     <priority>0.6</priority>
     <xhtml:link rel="alternate" hreflang="en" href="https://sprag.io/docs/statusline/"/>
@@ -52,7 +52,7 @@
   </url>
   <url>
     <loc>https://sprag.io/docs/ko/statusline/</loc>
-    <lastmod>2026-11-07</lastmod>
+    <lastmod>2026-12-04</lastmod>
     <changefreq>monthly</changefreq>
     <priority>0.6</priority>
     <xhtml:link rel="alternate" hreflang="en" href="https://sprag.io/docs/statusline/"/>
@@ -70,7 +70,7 @@
   </url>
   <url>
     <loc>https://sprag.io/docs/ko/not-a-router/</loc>
-    <lastmod>2026-09-16</lastmod>
+    <lastmod>2026-11-13</lastmod>
     <changefreq>monthly</changefreq>
     <priority>0.6</priority>
     <xhtml:link rel="alternate" hreflang="en" href="https://sprag.io/docs/not-a-router/"/>
@@ -106,7 +106,7 @@
   </url>
   <url>
     <loc>https://sprag.io/docs/ko/harness/</loc>
-    <lastmod>2026-11-07</lastmod>
+    <lastmod>2026-11-13</lastmod>
     <changefreq>monthly</changefreq>
     <priority>0.6</priority>
     <xhtml:link rel="alternate" hreflang="en" href="https://sprag.io/docs/harness/"/>
@@ -124,7 +124,7 @@
   </url>
   <url>
     <loc>https://sprag.io/docs/ko/doc2md/</loc>
-    <lastmod>2026-10-18</lastmod>
+    <lastmod>2026-11-13</lastmod>
     <changefreq>monthly</changefreq>
     <priority>0.6</priority>
     <xhtml:link rel="alternate" hreflang="en" href="https://sprag.io/docs/doc2md/"/>
@@ -142,7 +142,7 @@
   </url>
   <url>
     <loc>https://sprag.io/docs/ko/gateways/</loc>
-    <lastmod>2026-11-02</lastmod>
+    <lastmod>2026-11-13</lastmod>
     <changefreq>monthly</changefreq>
     <priority>0.6</priority>
     <xhtml:link rel="alternate" hreflang="en" href="https://sprag.io/docs/gateways/"/>
@@ -160,7 +160,7 @@
   </url>
   <url>
     <loc>https://sprag.io/docs/ko/install/</loc>
-    <lastmod>2026-11-07</lastmod>
+    <lastmod>2026-11-13</lastmod>
     <changefreq>monthly</changefreq>
     <priority>0.6</priority>
     <xhtml:link rel="alternate" hreflang="en" href="https://sprag.io/docs/install/"/>
@@ -169,7 +169,7 @@
   </url>
   <url>
     <loc>https://sprag.io/docs/commands/</loc>
-    <lastmod>2026-11-08</lastmod>
+    <lastmod>2026-12-12</lastmod>
     <changefreq>monthly</changefreq>
     <priority>0.6</priority>
     <xhtml:link rel="alternate" hreflang="en" href="https://sprag.io/docs/commands/"/>
@@ -178,7 +178,7 @@
   </url>
   <url>
     <loc>https://sprag.io/docs/ko/commands/</loc>
-    <lastmod>2026-11-08</lastmod>
+    <lastmod>2026-12-12</lastmod>
     <changefreq>monthly</changefreq>
     <priority>0.6</priority>
     <xhtml:link rel="alternate" hreflang="en" href="https://sprag.io/docs/commands/"/>
@@ -187,7 +187,7 @@
   </url>
   <url>
     <loc>https://sprag.io/docs/data/</loc>
-    <lastmod>2026-11-04</lastmod>
+    <lastmod>2026-11-13</lastmod>
     <changefreq>monthly</changefreq>
     <priority>0.6</priority>
     <xhtml:link rel="alternate" hreflang="en" href="https://sprag.io/docs/data/"/>
@@ -196,7 +196,7 @@
   </url>
   <url>
     <loc>https://sprag.io/docs/ko/data/</loc>
-    <lastmod>2026-11-04</lastmod>
+    <lastmod>2026-11-13</lastmod>
     <changefreq>monthly</changefreq>
     <priority>0.6</priority>
     <xhtml:link rel="alternate" hreflang="en" href="https://sprag.io/docs/data/"/>
@@ -214,7 +214,7 @@
   </url>
   <url>
     <loc>https://sprag.io/docs/ko/korean-style/</loc>
-    <lastmod>2026-11-01</lastmod>
+    <lastmod>2026-11-13</lastmod>
     <changefreq>monthly</changefreq>
     <priority>0.6</priority>
     <xhtml:link rel="alternate" hreflang="en" href="https://sprag.io/docs/korean-style/"/>
@@ -274,6 +274,24 @@
     <xhtml:link rel="alternate" hreflang="en" href="https://sprag.io/docs/codex-token-usage/"/>
     <xhtml:link rel="alternate" hreflang="ko" href="https://sprag.io/docs/ko/codex-token-usage/"/>
     <xhtml:link rel="alternate" hreflang="x-default" href="https://sprag.io/docs/codex-token-usage/"/>
+  </url>
+  <url>
+    <loc>https://sprag.io/docs/claude-code-subagent-model-routing/</loc>
+    <lastmod>2026-12-20</lastmod>
+    <changefreq>monthly</changefreq>
+    <priority>0.6</priority>
+    <xhtml:link rel="alternate" hreflang="en" href="https://sprag.io/docs/claude-code-subagent-model-routing/"/>
+    <xhtml:link rel="alternate" hreflang="ko" href="https://sprag.io/docs/ko/claude-code-subagent-model-routing/"/>
+    <xhtml:link rel="alternate" hreflang="x-default" href="https://sprag.io/docs/claude-code-subagent-model-routing/"/>
+  </url>
+  <url>
+    <loc>https://sprag.io/docs/ko/claude-code-subagent-model-routing/</loc>
+    <lastmod>2026-12-20</lastmod>
+    <changefreq>monthly</changefreq>
+    <priority>0.6</priority>
+    <xhtml:link rel="alternate" hreflang="en" href="https://sprag.io/docs/claude-code-subagent-model-routing/"/>
+    <xhtml:link rel="alternate" hreflang="ko" href="https://sprag.io/docs/ko/claude-code-subagent-model-routing/"/>
+    <xhtml:link rel="alternate" hreflang="x-default" href="https://sprag.io/docs/claude-code-subagent-model-routing/"/>
   </url>
   <url>
     <loc>https://sprag.io/docs/compare/</loc>

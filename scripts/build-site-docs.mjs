@@ -184,6 +184,21 @@ const MANIFEST = [
     ],
   },
   {
+    slug: 'claude-code-subagent-model-routing',
+    src: 'GUIDE-SUBAGENT-ROUTING.md',
+    title: 'Route Claude Code subagents to cheaper models: four ways compared',
+    description:
+      'Four ways to send Claude Code work to Haiku or Sonnet automatically: a fixed model per subagent, a per-request proxy router, a hook that classifies each spawn, and rules learned from your own session logs. Who decides the model, what happens to the prompt cache, and which fits which setup.',
+    keywords: [
+      'claude code subagent model routing',
+      'claude code delegate to haiku',
+      'claude code cheaper model subagent',
+      'claude code model router comparison',
+      'nadir route alternative',
+      'claude code router alternative',
+    ],
+  },
+  {
     slug: 'compare',
     src: 'COMPARE.md',
     title: 'Sprag vs ccusage, claude-usage, and statusline tools',
@@ -811,6 +826,44 @@ function writeFile(filePath, content) {
   fs.writeFileSync(filePath, content, 'utf8');
 }
 
+const LLMS_INTRO = '> Sprag is a command-line delegation layer for Claude Code and Codex. It reads the sessions you already ran, writes delegation rules that send each task to the model and effort that fits it, and shows cache, context and rate-limit state in the statusline. Open source under Apache-2.0, installed with `npm i -g sprag-cli`.';
+
+const LLMS_EVIDENCE = [
+  '- [Proof Lab](https://sprag.io/proof/): Real Claude Code requests replayed with and without Sprag, graded blind, with cost and correctness per case.',
+  '- [GitHub repository](https://github.com/rootstudioyaml/sprag): Source code, changelog and benchmark notes.',
+  '- [npm package](https://www.npmjs.com/package/sprag-cli): The sprag-cli package.',
+];
+
+const oneLine = (text) => String(text).replace(/\s+/g, ' ').trim();
+
+// llms.txt for AI search crawlers: the docs that are advertised on the site,
+// English first, then the Korean pages. Hidden entries never appear.
+export function buildLlmsTxt(entries) {
+  const visible = entries.filter((e) => !e.hidden);
+  const en = visible.map((e) => `- [${oneLine(e.title)}](${SITE_ORIGIN}/docs/${e.slug}/): ${oneLine(e.description)}`);
+  const ko = visible
+    .filter((e) => e.hasKo)
+    .map((e) => `- [${oneLine(e.koTitle)}](${SITE_ORIGIN}/docs/ko/${e.slug}/): ${oneLine(e.koDescription)}`);
+  return [
+    '# Sprag',
+    '',
+    LLMS_INTRO,
+    '',
+    '## Docs',
+    '',
+    ...en,
+    '',
+    '## Docs in Korean',
+    '',
+    ...ko,
+    '',
+    '## Evidence and source',
+    '',
+    ...LLMS_EVIDENCE,
+    '',
+  ].join('\n');
+}
+
 export function build({ outDir } = {}) {
   const targetSiteDir = outDir || SITE_DIR;
   const written = [];
@@ -901,6 +954,10 @@ export function build({ outDir } = {}) {
   const sitemapPath = path.join(targetSiteDir, 'sitemap.xml');
   writeFile(sitemapPath, buildSitemap(entries));
   written.push(sitemapPath);
+
+  const llmsPath = path.join(targetSiteDir, 'llms.txt');
+  writeFile(llmsPath, buildLlmsTxt(entries));
+  written.push(llmsPath);
 
   return { written, entries };
 }

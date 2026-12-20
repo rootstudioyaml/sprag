@@ -4,6 +4,14 @@
 
 Four things cut Claude Code token spend without installing anything: run `/compact` before a long session gets to auto-compact on its own, `/clear` between unrelated tasks instead of carrying old context forward, split research into a subagent so its exploration tokens do not sit in your main context, and convert large attachments (PDF, pptx, docx, xlsx) to Markdown before pasting them in. Do those four things and the rest of this page is about automating them.
 
+## Which fix matters most for your setup
+
+- **Pro or Max subscription, hitting the 5-hour window.** The limit counts usage, not dollars, so the biggest lever is a smaller main context: `/clear` between tasks and send exploration to a subagent. [Usage limits](./GUIDE-USAGE-LIMITS.md) covers both windows.
+- **API billing, paying per token.** Prompt cache misses cost the most, because the first turn after the cache expires reads the whole context at full input price again. Stay inside the cache TTL and compact before the context grows.
+- **Long sessions on a 1M-token model.** Set `autoCompactWindow` lower, as described below, so each request stops re-billing several hundred thousand tokens of history.
+- **Work that starts from documents (PDF, pptx, docx, xlsx).** Convert before attaching. In Sprag's [replays](https://sprag.io/proof/), 29 real documents took 89% fewer tokens as Markdown.
+- **Lookups and test runs on an Opus session.** Run them in a subagent on a cheaper model. [Routing subagents to cheaper models](./GUIDE-SUBAGENT-ROUTING.md) compares four ways to do it.
+
 ## Compact and clear at the right time, not by default
 
 Claude Code compacts automatically once usage nears the session's context window, but by then every turn up to that point has been billed in full at least once. If you know a task is about to shift (a new feature, a different file tree, a different person's question) running `/compact` or `/clear` yourself before that point keeps the carried-forward context smaller on purpose, rather than waiting for the automatic threshold. `/clear` is the sharper tool: it drops history entirely, which is correct when the next task shares nothing with the last one.

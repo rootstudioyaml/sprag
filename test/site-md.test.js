@@ -131,6 +131,19 @@ test('build({ outDir }) generates the full site/docs tree', () => {
     }
     assert.ok(entries.some((e) => e.hidden), 'at least one page is URL-only');
     assert.match(sitemap, /<loc>https:\/\/sprag\.io\/<\/loc>/);
+
+    // llms.txt lists every advertised doc and leaves out the URL-only ones.
+    const llms = readFileSync(join(outDir, 'llms.txt'), 'utf8');
+    assert.match(llms, /^# Sprag\n/);
+    for (const e of entries) {
+      const present = e.hidden ? assert.doesNotMatch : assert.match;
+      present(llms, new RegExp(`https://sprag\\.io/docs/${e.slug}/\\)`));
+      if (e.hasKo) present(llms, new RegExp(`https://sprag\\.io/docs/ko/${e.slug}/\\)`));
+    }
+    assert.ok(entries.some((e) => e.hidden && e.slug === 'team'));
+    assert.doesNotMatch(llms, /https:\/\/sprag\.io\/docs\/(ko\/)?team\//);
+    assert.match(llms, /\(https:\/\/sprag\.io\/proof\/\)/);
+    for (const line of llms.split('\n')) assert.ok(!line.startsWith('- [') || /^- \[.+\]\(https:\/\/.+\): \S/.test(line), `malformed line: ${line}`);
   } finally {
     rmSync(outDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   }
