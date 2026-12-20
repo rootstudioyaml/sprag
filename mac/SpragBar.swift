@@ -183,8 +183,12 @@ func procName(_ pid: Int32, _ fallback: String) -> String {
     var buf = [CChar](repeating: 0, count: 4096)
     return proc_pidpath(pid, &buf, UInt32(buf.count)) > 0 ? (String(cString: buf) as NSString).lastPathComponent : fallback
 }
-/** One process: CPU time used so far in ns, and its memory footprint in MB (resident, compressed and GPU-backed pages: Activity Monitor's Memory column). */
-struct Proc { let pid: Int32; let ppid: Int32; let name: String; let start: UInt64; let cpuNs: Double; let memMb: Double }
+/**
+ * One process: CPU time used so far in ns, and its memory footprint in MB (resident, compressed and GPU-backed pages: Activity Monitor's Memory column).
+ * childNs: the CPU of the children it has reaped, over their whole lives (a grandchild's share comes in through its child). A
+ * clang that lives two seconds between two readings is never seen itself; its parent's childNs is where its CPU shows up.
+ */
+struct Proc { let pid: Int32; let ppid: Int32; let name: String; let start: UInt64; let cpuNs: Double; let childNs: Double; let memMb: Double }
 struct Load { var cpu = 0.0, mem = 0.0, n = 0; mutating func add(_ c: Double, _ m: Double) { cpu += c; mem += m; n += 1 } }  // cpu: fraction of the whole machine
 /** A session's load: its own process tree, and what it started detached (re-parented to launchd, so no longer under it). */
 struct Work { var cpu = 0.0, mem = 0.0, gpu = 0.0, n = 0; mutating func add(_ c: Double, _ m: Double) { cpu += c; mem += m; n += 1 } }
@@ -208,7 +212,56 @@ func census() -> [Int32: Proc] {
         var name = withUnsafePointer(to: &info.pbi_name) { $0.withMemoryRebound(to: CChar.self, capacity: 33) { String(cString: $0) } }
         if name.isEmpty { name = withUnsafePointer(to: &info.pbi_comm) { $0.withMemoryRebound(to: CChar.self, capacity: 17) { String(cString: $0) } } }
         out[pid] = Proc(pid: pid, ppid: Int32(info.pbi_ppid), name: name, start: info.pbi_start_tvsec,
-                        cpuNs: ok ? Double(ri.ri_user_time + ri.ri_system_time) * TIMEBASE : 0, memMb: ok ? Double(ri.ri_phys_footprint) / 1048576 : 0)
+                        cpuNs: ok ? Double(ri.ri_user_time + ri.ri_system_time) * TIMEBASE : 0,
+                        childNs: ok ? Double(ri.ri_child_user_time + ri.ri_child_system_time) * TIMEBASE : 0, memMb: ok ? Double(ri.ri_phys_footprint) / 1048576 : 0)
+    }
+    return out
+}
+/** What the last reading saw of a process: enough to tell a reused pid, and its CPU counters then. */
+struct Seen { let start: UInt64; let ppid: Int32; let own: Double; let kids: Double }
+/** CPU already charged to processes that have since gone, kept at the living ancestor whose children's time will report their whole life. */
+struct Owed { var ns: Double; var at: Double }
+/**
+ * Each process's CPU since the last reading, as a fraction of the whole machine (span: the interval in ns times the cores).
+ * A process's own time counts as before. Its children's time counts too, because a child that started and ended between two
+ * readings is otherwise lost. A child that was seen alive was already charged for its life so far; when it goes, that much is
+ * owed by the living ancestor whose children's time will soon include it, and paid off from that ancestor's growth so it is
+ * not counted twice. A debt older than a minute is dropped: the child was never reaped there (a daemon reparented it).
+ */
+func cpuSince(_ all: [Int32: Proc], seen: [Int32: Seen], owed: inout [Int32: Owed], lastAt: Double, now: Double, span: Double) -> [Int32: Double] {
+    guard span > 0 else { return [:] }
+    owed = owed.filter { now - $0.value.at < 60 }
+    // Gone, or the pid now belongs to another process. An ancestor that went in the same interval is skipped, not credited, so
+    // the order the dictionary is walked in cannot change where a debt lands.
+    for (pid, s) in seen where all[pid]?.start != s.start {
+        let credit = s.own + s.kids + (owed[pid]?.ns ?? 0)
+        owed[pid] = nil
+        var up = s.ppid, hops = 0
+        while hops < 64 && up > 1 {
+            if let a = all[up], seen[up]?.start == a.start {
+                var o = owed[up] ?? Owed(ns: 0, at: now); o.ns += credit; o.at = now; owed[up] = o
+                break
+            }
+            guard let gone = seen[up] else { break }
+            up = gone.ppid; hops += 1
+        }
+    }
+    var out: [Int32: Double] = [:]
+    for p in all.values {
+        if let before = seen[p.pid], before.start == p.start {
+            let own = max(0, p.cpuNs - before.own)
+            var kids = max(0, p.childNs - before.kids)
+            if let o = owed[p.pid] {
+                let paid = min(kids, o.ns); kids -= paid
+                if o.ns - paid <= 0 { owed[p.pid] = nil } else { owed[p.pid]?.ns = o.ns - paid }
+            }
+            out[p.pid] = (own + min(kids, span)) / span
+        } else if p.start >= UInt64(lastAt) {
+            // Started after the last reading: everything it and its reaped children used falls inside this interval.
+            out[p.pid] = min(p.cpuNs + p.childNs, span) / span
+        } else {
+            out[p.pid] = 0   // an older process with no earlier reading: its counters say nothing about this interval
+        }
     }
     return out
 }
@@ -577,6 +630,10 @@ func sprag(_ args: [String], timeout: Double, cwd: String? = nil, _ done: @escap
 /** Whole-machine CPU and memory, the figures Activity Monitor shows. */
 final class Machine {
     private var last: [UInt32]?
+    /** The kernel's share of the last cpu() interval. Short of memory, the machine spends its time compressing and swapping here, which no process shows. */
+    private(set) var kernel: Double?
+    /** Memory the compressor holds, from the last memUsedMb() call. */
+    private(set) var compressedMb: Double?
     func cpu() -> Double? {  // fraction busy since the previous call
         var info = host_cpu_load_info_data_t()
         var count = mach_msg_type_number_t(MemoryLayout<host_cpu_load_info_data_t>.stride / MemoryLayout<integer_t>.stride)
@@ -589,6 +646,7 @@ final class Machine {
         // true one. Counted as zero, a wrapped idle counter made one reading show the machine as flat out.
         let d = zip(now, before).map { Double($0 &- $1) }
         let total = d.reduce(0, +)
+        kernel = total > 0 ? d[1] / total : nil
         return total > 0 ? (d[0] + d[1] + d[3]) / total : nil
     }
     /** GPU load of the whole machine and the memory the GPU holds. macOS publishes no per-process figure, so it cannot be split by session. */
@@ -616,7 +674,14 @@ final class Machine {
         guard kr == KERN_SUCCESS else { return nil }
         var page: vm_size_t = 0; host_page_size(mach_host_self(), &page)
         let app = Double(stats.internal_page_count) - Double(stats.purgeable_count)
+        compressedMb = Double(stats.compressor_page_count) * Double(page) / 1048576
         return (max(0, app) + Double(stats.wire_count) + Double(stats.compressor_page_count)) * Double(page) / 1048576
+    }
+    /** Swap in use and the swap files' size, in MB. Swap that keeps growing is what makes a machine short of memory feel slow. */
+    func swap() -> (used: Double, total: Double)? {
+        var x = xsw_usage(), size = MemoryLayout<xsw_usage>.size
+        guard sysctlbyname("vm.swapusage", &x, &size, nil, 0) == 0 else { return nil }
+        return (used: Double(x.xsu_used) / 1048576, total: Double(x.xsu_total) / 1048576)
     }
 }
 
@@ -638,8 +703,17 @@ final class Model: ObservableObject {
     var leftoverItems: [AppLoad] = []
     var others: [AppLoad] = []                 // this user's other programs, grouped by app
     var censusReady = false                    // CPU is a difference, so it needs two readings
-    private var cpuSeen: [Int32: Double] = [:]
+    private var cpuSeen: [Int32: Seen] = [:]
+    private var cpuOwed: [Int32: Owed] = [:]   // CPU charged to processes that have gone, still to come in an ancestor's children's time
     private var cpuSeenAt = 0.0
+    // The machine's own pressure, which no process carries: kernel time, compressed memory and swap. Read with the totals.
+    var sysKernel: Double?
+    var compressedMb: Double?
+    var swapUsedMb: Double?
+    var swapTotalMb: Double?
+    /** The line under the CPU and memory figures in both the dashboard and the menu panel. */
+    var cpuNote: String? { sysKernel.map { "이 중 커널 시간 \(pct1($0 * 100))" } }
+    var memNote: String? { guard let c = compressedMb, let s = swapUsedMb, c >= 1 || s >= 1 else { return nil }; return "압축 \(memText(c)), 스왑 \(memText(s))" }
     private var origins: [Int32: (start: UInt64, origin: Origin)] = [:]
     private var inherited: [Int32: (start: UInt64, sid: String?, cpid: Int32?)] = [:]   // a top whose own environment is hidden: what a descendant said
     var ownerOf: [Int32: Int] = [:]            // process: the session it is charged to, or -1 for one an ended session left
@@ -702,9 +776,9 @@ final class Model: ObservableObject {
         enum Cls { case session(Int), left, other }
         var rows: [Row] = [], treeOwner: [Int32: Int32] = [:], topOf: [Int32: Int32] = [:]
         rows.reserveCapacity(all.count)
+        let used = cpuSince(all, seen: cpuSeen, owed: &cpuOwed, lastAt: cpuSeenAt, now: now, span: span)
         for p in all.values {
-            var cpu = 0.0
-            if span > 0, let before = cpuSeen[p.pid], p.cpuNs >= before { cpu = (p.cpuNs - before) / span }
+            let cpu = used[p.pid] ?? 0
             var cur = p, owner: Int32? = nil, hops = 0
             while hops < 64 {
                 if roots.contains(cur.pid) { owner = cur.pid; break }
@@ -767,7 +841,7 @@ final class Model: ObservableObject {
             }
         }
         ownerOf = owners; labelOf = labels; leftoverPids = leftProcs; leftoverShared = shared; leftoverWhere = leftWhere; leftoverSession = leftSession
-        cpuSeen = all.mapValues { $0.cpuNs }; cpuSeenAt = now; if span > 0 { censusReady = true }
+        cpuSeen = all.mapValues { Seen(start: $0.start, ppid: $0.ppid, own: $0.cpuNs, kids: $0.childNs) }; cpuSeenAt = now; if span > 0 { censusReady = true }
         origins = origins.filter { all[$0.key] != nil }; appNames = appNames.filter { all[$0.key] != nil }; inherited = inherited.filter { all[$0.key] != nil }
         let list: ([String: Load]) -> [AppLoad] = { d in d.map { AppLoad(id: $0.key, name: $0.key, cpu: $0.value.cpu, mem: $0.value.mem, n: $0.value.n) }.sorted { $0.mem > $1.mem } }
         usage = use; leftover = left; leftoverItems = list(leftBy); others = list(otherBy)
@@ -893,8 +967,12 @@ final class Model: ObservableObject {
             let snap = try? JSONDecoder().decode(Snapshot.self, from: data)
             DispatchQueue.main.async {
                 self.running = false
-                self.sysCpu = self.machine.cpu() ?? self.sysCpu
-                self.sysMemMb = self.machine.memUsedMb() ?? self.sysMemMb
+                // Read once into locals first: the kernel share and the compressed size belong to the same call as the totals.
+                let busy = self.machine.cpu(), memUsed = self.machine.memUsedMb(), sw = self.machine.swap()
+                self.sysKernel = self.machine.kernel; self.compressedMb = self.machine.compressedMb
+                if let s = sw { self.swapUsedMb = s.used; self.swapTotalMb = s.total }
+                self.sysCpu = busy ?? self.sysCpu
+                self.sysMemMb = memUsed ?? self.sysMemMb
                 if let g = self.machine.gpu() { self.gpu = g.load; self.gpuMemMb = g.memMb }
                 // A detail call failed (an older CLI refuses the flag, or it ran out of time): poll again without it now, and stop
                 // asking for it after three failures in a row, until a retry five minutes later.
@@ -2625,6 +2703,7 @@ struct Pal {
     var text: Color { dark ? hex(0xf2f1ec) : hex(0x0b0b0b) }
     var text2: Color { dark ? hex(0xc3c2b7) : hex(0x52514e) }
     var neutral: Color { dark ? hex(0x8f8e86) : hex(0x8a8982) }   // a series that belongs to no agent, such as the whole machine
+    var system: Color { dark ? hex(0x5c5b56) : hex(0xb9b8b1) }    // the kernel and other accounts' processes, a step quieter than neutral: nothing the user runs
     var claude: Color { dark ? hex(0xd95926) : hex(0xeb6834) }
     var codex: Color { dark ? hex(0x199e70) : hex(0x1baf7a) }
     var left: Color { dark ? hex(0x9085e9) : hex(0x6250d6) }      // what ended sessions left running
@@ -2991,11 +3070,15 @@ struct DashboardView: View {
     func cpuSplit(_ snap: Snapshot, _ pal: Pal) -> (total: Double, parts: [Part]) {
         let cl = snap.sessions.filter { $0.agent != "codex" }, cx = snap.sessions.filter { $0.agent == "codex" }
         let cpuCl = cl.reduce(0) { $0 + model.cpuOf($1) }, cpuCx = cx.reduce(0) { $0 + model.cpuOf($1) }, cpuLeft = model.leftover.cpu * 100
-        let all = max((model.sysCpu ?? 0) * 100, cpuCl + cpuCx + cpuLeft)
+        // The user's own programs outside any session get their own part, as in memory. What no process of this user carries
+        // (the kernel, other accounts, whatever the count missed) is the system part.
+        let cpuOther = model.others.reduce(0) { $0 + $1.cpu } * 100
+        let all = max((model.sysCpu ?? 0) * 100, cpuCl + cpuCx + cpuLeft + cpuOther)
         var parts = [Part(id: "Claude 세션", value: cpuCl, color: pal.claude)]
         if !cx.isEmpty { parts.append(Part(id: "Codex 세션", value: cpuCx, color: pal.codex)) }
         parts.append(Part(id: "끝난 세션이 남긴 것", value: cpuLeft, color: pal.left))
-        parts.append(Part(id: "그 밖", value: max(0, all - cpuCl - cpuCx - cpuLeft), color: pal.neutral))
+        parts.append(Part(id: "다른 프로그램", value: cpuOther, color: pal.neutral))
+        parts.append(Part(id: "시스템", value: max(0, all - cpuCl - cpuCx - cpuLeft - cpuOther), color: pal.system))
         return (all, parts)
     }
     /** The same for memory, in MB. */
@@ -3082,10 +3165,11 @@ struct DashboardView: View {
         }
     }
     /** CPU, memory or GPU as a figure and the split bar; the line each part says is in the tooltip. */
-    func resourceTile(_ title: String, _ value: String, _ parts: [Part], scale: Double, fmt: (Double) -> String, fixed: Bool, fill: Double? = nil, _ pal: Pal) -> some View {
+    func resourceTile(_ title: String, _ value: String, _ parts: [Part], scale: Double, fmt: (Double) -> String, fixed: Bool, fill: Double? = nil, note: String? = nil, _ pal: Pal) -> some View {
         let sum = parts.reduce(0) { $0 + $1.value }
         let over = fill.map { $0 > 0 && sum > $0 * 1.02 } ?? false
-        let tip = (["누르면 나눠 쓰는 몫과 많이 쓰는 곳을 펼칩니다"] + parts.map { "\($0.id) \(fmt($0.value))" } + (over ? ["점유량 합계 \(fmt(sum)), 압축과 스왑 포함"] : [])).joined(separator: "\n")
+        let lines = ["누르면 나눠 쓰는 몫과 많이 쓰는 곳을 펼칩니다"] + parts.map { "\($0.id) \(fmt($0.value))" } + (over ? ["점유량 합계 \(fmt(sum)), 압축과 스왑 포함"] : [])
+        let tip = (lines + (note.map { [$0] } ?? [])).joined(separator: "\n")
         return bandTile(pal, width: fixed ? 118 : nil, grow: !fixed) {
             HStack(spacing: 4) {
                 Text(title).font(.system(size: 10.5)).foregroundColor(pal.text2).fixedSize()
@@ -3100,8 +3184,8 @@ struct DashboardView: View {
         let cpu = cpuSplit(snap, pal), mem = memSplit(snap, pal), gpu = gpuSplit(snap, pal)
         return Pressable(radius: 10, action: { detail.toggle() }) {
             HStack(spacing: 6) {
-                resourceTile("CPU", pct1(cpu.total), cpu.parts, scale: 100, fmt: { pct1($0) }, fixed: fixed, pal)
-                resourceTile("메모리", memText(mem.total), mem.parts, scale: RAM_MB, fmt: { memText($0) }, fixed: fixed, fill: mem.total, pal)
+                resourceTile("CPU", pct1(cpu.total), cpu.parts, scale: 100, fmt: { pct1($0) }, fixed: fixed, note: model.cpuNote, pal)
+                resourceTile("메모리", memText(mem.total), mem.parts, scale: RAM_MB, fmt: { memText($0) }, fixed: fixed, fill: mem.total, note: model.memNote, pal)
                 if model.gpu != nil { resourceTile("GPU", pct1(gpu.total), gpu.parts, scale: 100, fmt: { pct1($0) }, fixed: fixed, pal) }
                 Image(systemName: showDetail ? "chevron.up" : "chevron.down").font(.system(size: 9)).foregroundColor(pal.text2).frame(width: 12)
             }
@@ -3330,7 +3414,7 @@ struct DashboardView: View {
      * One machine resource: the total, a thin bar split by who is using it with its legend, and the largest users by name.
      * fill: what is really in use when the parts can add up to more (see splitBar); a line under the legend then gives their sum.
      */
-    func machineTile(title: String, total: String, sub: String, parts: [Part], scale: Double, fmt: @escaping (Double) -> String, top: [Top], tip: String, fill: Double? = nil, pal: Pal) -> some View {
+    func machineTile(title: String, total: String, sub: String, parts: [Part], scale: Double, fmt: @escaping (Double) -> String, top: [Top], tip: String, fill: Double? = nil, note: String? = nil, pal: Pal) -> some View {
         let topMax = max(top.map { $0.value }.max() ?? 0, 0.000001)
         let sum = parts.reduce(0) { $0 + $1.value }
         let over = fill.map { $0 > 0 && sum > $0 * 1.02 } ?? false
@@ -3353,6 +3437,7 @@ struct DashboardView: View {
                         }
                     }
                     if over { Text("점유량 합계 \(fmt(sum)), 압축과 스왑 포함").font(.system(size: 10.5)).foregroundColor(pal.text2).fixedSize(horizontal: false, vertical: true) }
+                    if let n = note { Text(n).font(.system(size: 10.5)).foregroundColor(pal.text2).fixedSize(horizontal: false, vertical: true) }
                 }
             }.frame(width: 196, alignment: .topLeading)
             VStack(alignment: .leading, spacing: 3) {
@@ -3385,16 +3470,25 @@ struct DashboardView: View {
     func machine(_ snap: Snapshot, _ pal: Pal, width: CGFloat) -> some View {
         let ses = snap.sessions
         let cpu = cpuSplit(snap, pal), mem = memSplit(snap, pal)
-        func tops(_ pick: (AppLoad) -> Double, _ of: (Session) -> Double, _ part: (Work) -> Double, _ show: (Double) -> String) -> [Top] {
+        // The rows add up to the whole: the system part is a row of its own (first when the kernel uses the most), and what
+        // does not fit in five rows is summed in one last row. floor: a value under it counts as nothing.
+        func tops(_ pick: (AppLoad) -> Double, _ of: (Session) -> Double, _ part: (Work) -> Double, _ show: (Double) -> String, system: Double = 0, floor: Double) -> [Top] {
             var t = ses.map { s in Top(id: "s\(s.pid)", name: s.label, value: of(s), color: pal.agent(s.agent), pid: s.pid, program: heaviest(s, total: of(s), part, show), doing: doingNow(s)) }
             t += model.leftoverItems.map { Top(id: "l\($0.id)", name: $0.name, value: pick($0), color: pal.left, origin: leftOrigin($0.id)) }
             t += model.others.map { Top(id: "o\($0.id)", name: $0.name, value: pick($0), color: pal.neutral, origin: "세션과 무관한 프로그램", originSymbol: "macwindow") }
-            return Array(t.sorted { $0.value > $1.value }.prefix(5))
+            if system >= floor { t.append(Top(id: "system", name: "시스템", value: system, color: pal.system, origin: "커널과 다른 계정의 프로세스", originSymbol: "gearshape")) }
+            let sorted = t.sorted { $0.value > $1.value }
+            var shown = Array(sorted.prefix(5))
+            let rest = sorted.dropFirst(5).filter { $0.value >= floor }
+            let restSum = rest.reduce(0) { $0 + $1.value }
+            if !rest.isEmpty && restSum >= floor { shown.append(Top(id: "rest", name: "나머지 \(rest.count)곳", value: restSum, color: pal.neutral)) }
+            return shown
         }
-        let a = machineTile(title: "CPU", total: pct1(cpu.total), sub: "기기 전체", parts: cpu.parts, scale: 100, fmt: { pct1($0) }, top: tops({ $0.cpu * 100 }, { model.cpuOf($0) }, { $0.cpu * 100 }, { pct1($0) }),
-                            tip: "세션 값에는 세션이 따로 떼어 띄운 프로세스도 들어갑니다", pal: pal)
-        let b = machineTile(title: "메모리", total: memText(mem.total), sub: "/ \(Int((RAM_MB / 1024).rounded())) GB 사용", parts: mem.parts, scale: RAM_MB, fmt: { memText($0) }, top: tops({ $0.mem }, { model.memOf($0) }, { $0.mem }, { memText($0) }),
-                            tip: "프로그램별 값은 압축된 메모리와 GPU 메모리까지 센 점유량입니다. 그래서 합이 실제 사용량보다 클 수 있습니다", fill: mem.total, pal: pal)
+        let cpuSystem = cpu.parts.first { $0.id == "시스템" }?.value ?? 0
+        let a = machineTile(title: "CPU", total: pct1(cpu.total), sub: "기기 전체", parts: cpu.parts, scale: 100, fmt: { pct1($0) }, top: tops({ $0.cpu * 100 }, { model.cpuOf($0) }, { $0.cpu * 100 }, { pct1($0) }, system: cpuSystem, floor: 0.05),
+                            tip: "세션 값에는 세션이 따로 떼어 띄운 프로세스와 금방 끝난 하위 프로세스도 들어갑니다. 시스템은 커널과 다른 계정의 프로세스가 쓴 몫이고 재지 못한 나머지도 여기에 들어갑니다", note: model.cpuNote, pal: pal)
+        let b = machineTile(title: "메모리", total: memText(mem.total), sub: "/ \(Int((RAM_MB / 1024).rounded())) GB 사용", parts: mem.parts, scale: RAM_MB, fmt: { memText($0) }, top: tops({ $0.mem }, { model.memOf($0) }, { $0.mem }, { memText($0) }, floor: 1),
+                            tip: "프로그램별 값은 압축된 메모리와 GPU 메모리까지 센 점유량입니다. 그래서 합이 실제 사용량보다 클 수 있습니다", fill: mem.total, note: model.memNote, pal: pal)
         return Group { if width >= 900 { HStack(alignment: .top, spacing: 10) { a; b } } else { VStack(spacing: 10) { a; b } } }
     }
     /**
@@ -4041,16 +4135,21 @@ struct PanelView: View {
                     Divider().padding(.horizontal, 12)
                     let pal = Pal(dark: scheme == .dark), sm = model.samples, span = spanText(sm.first?.at, sm.last?.at)
                     let cpuCl = model.share("claude"), cpuCx = model.share("codex"), cpuLeft = model.leftover.cpu * 100
-                    let cpuDev = max((model.sysCpu ?? 0) * 100, cpuAll + cpuLeft)
+                    // The same parts as the dashboard's cpuSplit, computed here from the panel's own session figures.
+                    let cpuOther = model.others.reduce(0) { $0 + $1.cpu } * 100
+                    let cpuDev = max((model.sysCpu ?? 0) * 100, cpuAll + cpuLeft + cpuOther)
+                    let cpuSys = max(0, cpuDev - cpuAll - cpuLeft - cpuOther)
                     let memCl = model.mem("claude"), memCx = model.mem("codex"), memLeft = model.leftover.mem, memOther = model.others.reduce(0) { $0 + $1.mem }
-                    let grey = Color.primary.opacity(0.35)
+                    let grey = Color.primary.opacity(0.35), sysGrey = Color.primary.opacity(0.18)
                     // The machine's total and who makes it up, as parts of one bar; then a trend with its scale written on it.
                     Block(symbol: "cpu", title: "CPU: 기기 전체 \(pct1(cpuDev)), 세션 \(pct1(cpuAll))") {
-                        SplitBar(parts: [(cpuCl, CLAUDE), (cpuCx, CODEX), (cpuLeft, LEFT), (max(0, cpuDev - cpuAll - cpuLeft), grey)], scale: 100).padding(.vertical, 2)
+                        SplitBar(parts: [(cpuCl, CLAUDE), (cpuCx, CODEX), (cpuLeft, LEFT), (cpuOther, grey), (cpuSys, sysGrey)], scale: 100).padding(.vertical, 2)
                         Legend(color: CLAUDE, label: "Claude 세션:", value: pct1(cpuCl))
                         if hasCodex { Legend(color: CODEX, label: "Codex 세션:", value: pct1(cpuCx)) }
                         if model.leftover.n > 0 { Legend(color: LEFT, label: "끝난 세션이 남긴 것:", value: "\(pct1(cpuLeft)), 프로세스 \(model.leftover.n)개") }
-                        Legend(color: grey, label: "그 밖:", value: pct1(max(0, cpuDev - cpuAll - cpuLeft)))
+                        Legend(color: grey, label: "다른 프로그램:", value: pct1(cpuOther))
+                        Legend(color: sysGrey, label: "시스템:", value: pct1(cpuSys))
+                        if let n = model.cpuNote { Text(n).font(.system(size: 12)).foregroundColor(.secondary) }
                         TrendChart(title: "추이", lines: [.init(id: "기기 전체", values: sm.map { $0.sysCpu * 100 }, color: pal.neutral, fill: true), .init(id: "세션", values: sm.map { ($0.claudeCpu + $0.codexCpu) * 100 }, color: CLAUDE)],
                                    top: 100, fmt: { "\(Int($0.rounded()))%" }, span: span, pal: pal, height: 34).padding(.top, 4)
                     }
@@ -4061,6 +4160,7 @@ struct PanelView: View {
                         if hasCodex { Legend(color: CODEX, label: "Codex 세션:", value: memText(memCx)) }
                         if model.leftover.n > 0 { Legend(color: LEFT, label: "끝난 세션이 남긴 것:", value: memText(memLeft)) }
                         Legend(color: grey, label: "다른 프로그램:", value: memText(memOther))
+                        if let n = model.memNote { Text(n).font(.system(size: 12)).foregroundColor(.secondary) }
                         TrendChart(title: "추이", lines: [.init(id: "기기 전체", values: sm.map { $0.sysMem * RAM_MB }, color: pal.neutral, fill: true), .init(id: "세션", values: sm.map { ($0.claudeMem + $0.codexMem) * RAM_MB }, color: CLAUDE)],
                                    top: RAM_MB, fmt: { memText($0) }, span: span, pal: pal, height: 34).padding(.top, 4)
                     }
@@ -4431,8 +4531,81 @@ final class App: NSObject {
     }
 }
 
+/**
+ * --selftest-account: cpuSince() on made-up processes, one line per case and a count at the end. It reads nothing of the
+ * real machine and opens no window, so it runs the same on any Mac. CPU figures are in ns with a span of 100 to keep the sums plain.
+ */
+func accountingTest() {
+    let lastAt = 1000.0, now = 1010.0, span = 100.0
+    func proc(_ pid: Int32, _ ppid: Int32, _ start: UInt64, own: Double, kids: Double = 0) -> Proc {
+        Proc(pid: pid, ppid: ppid, name: "p\(pid)", start: start, cpuNs: own, childNs: kids, memMb: 0)
+    }
+    func table(_ ps: [Proc]) -> [Int32: Proc] { Dictionary(uniqueKeysWithValues: ps.map { ($0.pid, $0) }) }
+    func seen(_ ps: [Proc]) -> [Int32: Seen] { table(ps).mapValues { Seen(start: $0.start, ppid: $0.ppid, own: $0.cpuNs, kids: $0.childNs) } }
+    func f(_ x: Double?) -> String { x.map { String(format: "%.4f", $0) } ?? "-" }
+    var pass = 0, total = 0
+    func check(_ name: String, _ got: String, _ want: String) {
+        total += 1
+        if got == want { pass += 1; print("ACCOUNT ok \(name)") } else { print("ACCOUNT FAIL \(name): got \(got) want \(want)") }
+    }
+    var owed: [Int32: Owed] = [:]
+    var r: [Int32: Double] = [:]
+
+    r = cpuSince(table([proc(10, 1, 500, own: 130)]), seen: seen([proc(10, 1, 500, own: 100)]), owed: &owed, lastAt: lastAt, now: now, span: span)
+    check("seen before: only its own time since then", f(r[10]), f(0.30))
+
+    owed = [:]
+    r = cpuSince(table([proc(11, 1, 1005, own: 20, kids: 5)]), seen: [:], owed: &owed, lastAt: lastAt, now: now, span: span)
+    check("started since the last reading: its own and its children's time in full", f(r[11]), f(0.25))
+
+    owed = [:]
+    r = cpuSince(table([proc(12, 1, 900, own: 50, kids: 10)]), seen: [:], owed: &owed, lastAt: lastAt, now: now, span: span)
+    check("older process with no earlier reading: nothing", f(r[12]), f(0))
+
+    // A child seen with 30 ends at 50 and is reaped: the parent gets the 20 it used after the last reading.
+    owed = [:]
+    r = cpuSince(table([proc(20, 1, 500, own: 0, kids: 50)]), seen: seen([proc(20, 1, 500, own: 0), proc(21, 20, 800, own: 30)]), owed: &owed, lastAt: lastAt, now: now, span: span)
+    check("seen child gone and reaped: only its time since the last reading", "\(f(r[20])) owed \(owed.count)", "\(f(0.20)) owed 0")
+
+    owed = [:]
+    r = cpuSince(table([proc(22, 1, 500, own: 0, kids: 40)]), seen: seen([proc(22, 1, 500, own: 0)]), owed: &owed, lastAt: lastAt, now: now, span: span)
+    check("child never seen: all of it on the parent", f(r[22]), f(0.40))
+
+    // Child 31 (seen at 10) and grandchild 32 (seen at 5) both end; 31 reaped 32 and 30 reaped 31, whose life was 15 + 8.
+    owed = [:]
+    r = cpuSince(table([proc(30, 1, 500, own: 0, kids: 23)]), seen: seen([proc(30, 1, 500, own: 0), proc(31, 30, 600, own: 10), proc(32, 31, 700, own: 5)]), owed: &owed, lastAt: lastAt, now: now, span: span)
+    check("child and grandchild gone together: both debts on the living ancestor", "\(f(r[30])) owed \(owed.count)", "\(f(0.08)) owed 0")
+
+    owed = [:]
+    r = cpuSince(table([proc(40, 1, 1005, own: 30)]), seen: seen([proc(40, 1, 500, own: 1000)]), owed: &owed, lastAt: lastAt, now: now, span: span)
+    check("reused pid: a new process", f(r[40]), f(0.30))
+
+    // The child goes in one interval and the parent reaps it in the next: the debt waits, then comes off the growth.
+    owed = [:]
+    let before = [proc(50, 1, 500, own: 0), proc(51, 50, 800, own: 30)]
+    let first = cpuSince(table([proc(50, 1, 500, own: 0)]), seen: seen(before), owed: &owed, lastAt: lastAt, now: now, span: span)
+    let waiting = owed[50]?.ns
+    r = cpuSince(table([proc(50, 1, 500, own: 0, kids: 45)]), seen: seen([proc(50, 1, 500, own: 0)]), owed: &owed, lastAt: now, now: now + 10, span: span)
+    check("reaped late: paid off in the next interval", "\(f(first[50])) \(f(waiting)) \(f(r[50])) owed \(owed.count)", "\(f(0)) \(f(30)) \(f(0.15)) owed 0")
+
+    owed = [60: Owed(ns: 30, at: now - 70)]
+    r = cpuSince(table([proc(60, 1, 500, own: 0, kids: 30)]), seen: seen([proc(60, 1, 500, own: 0)]), owed: &owed, lastAt: lastAt, now: now, span: span)
+    check("a debt older than a minute is dropped", "\(f(r[60])) owed \(owed.count)", "\(f(0.30)) owed 0")
+
+    owed = [:]
+    r = cpuSince(table([proc(70, 1, 500, own: 0, kids: 250)]), seen: seen([proc(70, 1, 500, own: 0)]), owed: &owed, lastAt: lastAt, now: now, span: span)
+    check("children's growth beyond the span is cut to the span", f(r[70]), f(1.0))
+
+    owed = [80: Owed(ns: 50, at: now - 5)]
+    r = cpuSince(table([proc(80, 1, 500, own: 0, kids: 20)]), seen: seen([proc(80, 1, 500, own: 0)]), owed: &owed, lastAt: lastAt, now: now, span: span)
+    check("a debt larger than the growth keeps the rest and its time", "\(f(r[80])) \(f(owed[80]?.ns)) \(f(owed[80]?.at))", "\(f(0)) \(f(30)) \(f(now - 5))")
+
+    print("ACCOUNT \(pass)/\(total)")
+}
+
 var args = Array(CommandLine.arguments.dropFirst())
 var ttl: Double = 0, selftest: String? = nil, selftestWrite = false, selftestWait = 9.5   // ttl 0: run until quit
+var selftestAccount = false   // --selftest-account: check the CPU accounting on made-up processes and quit
 var selftestClean: String? = nil   // self-test only: the one leftover line to stop, by its exact name
 var dataDir: String? = nil, versionTag = ""   // where sprag keeps its state, and the sprag version that built this copy
 let app = NSApplication.shared
@@ -4452,9 +4625,11 @@ while !args.isEmpty {
     case "--selftest-clean": selftestClean = args.removeFirst()
     case "--version-tag": versionTag = args.removeFirst()
     case "--selftest": selftest = args.removeFirst()
+    case "--selftest-account": selftestAccount = true
     default: break
     }
 }
+if selftestAccount { accountingTest(); exit(0) }
 func png(_ image: NSImage, _ path: String) {
     guard let tiff = image.tiffRepresentation, let rep = NSBitmapImageRep(data: tiff), let data = rep.representation(using: .png, properties: [:]) else { return }
     try? data.write(to: URL(fileURLWithPath: path)); print("SNAP \(path)")
@@ -4686,7 +4861,11 @@ func dashboardTest(_ prefix: String) {
         let tree = m.usage.values.reduce(Load()) { var l = $0; l.cpu += $1.tree.cpu; l.mem += $1.tree.mem; l.n += $1.tree.n; return l }
         let det = m.usage.values.reduce(Load()) { var l = $0; l.cpu += $1.detached.cpu; l.mem += $1.detached.mem; l.n += $1.detached.n; return l }
         let oth = m.others.reduce(Load()) { var l = $0; l.cpu += $1.cpu; l.mem += $1.mem; l.n += $1.n; return l }
-        print("CENSUS machine CPU \(pct1((m.sysCpu ?? 0) * 100)) mem \(memText(m.sysMemMb)) | session trees \(pct1(tree.cpu * 100)) \(memText(tree.mem)) (\(tree.n)) | detached \(pct1(det.cpu * 100)) \(memText(det.mem)) (\(det.n)) | left by ended sessions \(pct1(m.leftover.cpu * 100)) \(memText(m.leftover.mem)) (\(m.leftover.n)) | other programs \(pct1(oth.cpu * 100)) \(memText(oth.mem)) (\(oth.n))")
+        // The system part as the dashboard draws it, so the printed figure is the one on screen.
+        let cpuParts = m.snap.map { DashboardView(model: m, still: true).cpuSplit($0, Pal(dark: true)).parts } ?? []
+        let sysPart = cpuParts.first(where: { $0.id == "시스템" })?.value ?? 0
+        print("CENSUS machine CPU \(pct1((m.sysCpu ?? 0) * 100)) mem \(memText(m.sysMemMb)) | session trees \(pct1(tree.cpu * 100)) \(memText(tree.mem)) (\(tree.n)) | detached \(pct1(det.cpu * 100)) \(memText(det.mem)) (\(det.n)) | left by ended sessions \(pct1(m.leftover.cpu * 100)) \(memText(m.leftover.mem)) (\(m.leftover.n)) | other programs \(pct1(oth.cpu * 100)) \(memText(oth.mem)) (\(oth.n)) | system \(pct1(sysPart))")
+        print("MACHINE kernel time \(m.sysKernel.map { pct1($0 * 100) } ?? "-") | compressed \(memText(m.compressedMb)) | swap \(memText(m.swapUsedMb)) of \(memText(m.swapTotalMb))")
         print("CENSUS CLI figures for the same sessions: CPU \(pct1((m.snap?.sessions ?? []).reduce(0) { $0 + Model.raw($1) })) mem \(memText((m.snap?.sessions ?? []).reduce(0) { $0 + ($1.rssMb ?? 0) })) | leftover kinds \(m.leftoverItems.count) | other apps \(m.others.count)")
         print("CPUOF " + (m.snap?.sessions ?? []).map { "\($0.label) \(pct1(m.cpuOf($0))) \(memText(m.memOf($0)))" }.joined(separator: " | "))
         print("JUMP " + (m.snap?.sessions ?? []).map { "\($0.label) opens \(owningApp($0.pid)?.localizedName ?? "nothing found")\(exactTab($0) == nil ? ", app only" : ", its own tab")" }.joined(separator: " | ") + " | responsible-process lookup \(RESPONSIBLE == nil ? "missing" : "present")")

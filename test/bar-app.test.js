@@ -149,6 +149,28 @@ test('the Swift source writes @SpragState, never a bare @State', () => {
   assert.ok(code.some(([, line]) => /@SpragState\b/.test(line)), 'the alias is in use');
 });
 
+// Measured 2026-12-20: with the machine at 94% CPU the dashboard named only about 55% of it, and the rest sat in one
+// "그 밖" part. The user's own programs and the system (kernel, other accounts) now get a part each.
+test('the CPU split names other programs and the system, with no catch-all part', () => {
+  const src = readFileSync(BAR_SOURCE, 'utf8');
+  const from = src.indexOf('func cpuSplit(');
+  const to = src.indexOf('func memSplit(');
+  assert.ok(from >= 0 && to > from, 'cpuSplit comes before memSplit');
+  const body = src.slice(from, to);
+  assert.ok(body.includes('Part(id: "다른 프로그램"'), 'other programs part');
+  assert.ok(body.includes('Part(id: "시스템"'), 'system part');
+  assert.ok(!body.includes('"그 밖"'), 'no catch-all part in the CPU split');
+});
+
+// The same measurement missed processes that start and end between two readings (a build's clang lives a few seconds):
+// they are counted through the CPU time their parent reaps, and the accounting has a self-test of its own.
+test('the census counts reaped children and the accounting has its self-test', () => {
+  const src = readFileSync(BAR_SOURCE, 'utf8');
+  assert.ok(src.includes('ri_child_user_time + ri.ri_child_system_time'), 'children CPU read from rusage');
+  assert.ok(src.includes('func cpuSince('), 'interval CPU is a pure function');
+  assert.ok(src.includes('--selftest-account'), 'accounting self-test flag');
+});
+
 // A SwiftUI animation with repeatForever redraws the whole window on every frame, and it kept doing so after the dashboard
 // window was closed: the app held a third of a core (measured 2026-12-06: 30% with the pulse, 2.3% without). A pulse is
 // drawn with a Core Animation layer instead (PulseRingView), which costs nothing once its window is gone.
