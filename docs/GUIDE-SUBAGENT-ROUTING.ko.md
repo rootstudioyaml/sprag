@@ -51,6 +51,13 @@ sprag route-scan rules    # 규칙 목록, rm <N> 으로 하나씩 지웁니다
 sprag route-scan savings  # 위임한 실행마다 아낀 금액
 ```
 
+Sprag는 클로드 코드 플러그인으로도 설치할 수 있습니다. 플러그인은 `/sprag:setup`, `/sprag:route-scan`, `/sprag:savings` 명령을 더합니다. `/sprag:setup` 은 바뀌는 항목을 먼저 보여 준 뒤 위의 npm 설치를 실행합니다.
+
+```bash
+claude plugin marketplace add rootstudioyaml/sprag --sparse .claude-plugin plugins
+claude plugin install sprag@sprag
+```
+
 ## 네 가지 방법 비교
 
 | | 모델을 정하는 주체 | 메인 세션 캐시 | 판정이 도는 곳 | 결과를 확인하는 방법 |

@@ -52,6 +52,23 @@ Outside a terminal — npm `postinstall`, CI, piped stdin — the question is sk
 
 > ⚠️ Avoid `sudo` global installs — the Skill lands in root's `~/.claude` instead of yours. Use nvm/fnm/Volta or `npm config set prefix ~/.npm-global`.
 
+### Install as a Claude Code plugin
+
+Sprag is also listed as a Claude Code plugin in a marketplace file in its own repository. The plugin holds three commands and no hooks. It installs nothing until you run `/sprag:setup`, which lists what the install changes, waits for your answer and then runs the same `npm i -g sprag-cli` as above.
+
+```bash
+claude plugin marketplace add rootstudioyaml/sprag --sparse .claude-plugin plugins
+claude plugin install sprag@sprag
+```
+
+| Command | What it does |
+| :- | :- |
+| `/sprag:setup` | Installs the CLI and registers the hooks, the statusline and the rule presets |
+| `/sprag:route-scan` | Lists the recurring requests in your session logs that could run on Haiku or Sonnet |
+| `/sprag:savings` | Shows what the delegated runs saved, per model change and per run |
+
+`--sparse` fetches the two plugin directories only. Without it the command clones the whole repository, website included. A plugin install started from inside Claude Code has no terminal attached, so an existing statusline is kept; run `sprag install` in a terminal to merge or replace it.
+
 ### What the install turns on, and what stays manual
 
 Everything that costs nothing until it is needed is on after a plain install. The only manual items are the ones that change Claude Code's own settings or need a human to pick a scope.

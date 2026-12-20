@@ -53,6 +53,17 @@ npm i -g sprag-cli   # Claude Code용이며, Codex가 설치되어 있으면 Cod
 
 pnpm이나 bun처럼 패키지 관리자가 설치 스크립트를 건너뛰면, 설치한 뒤 `sprag install` 을 한 번 실행하십시오. 예전 패키지 `claude-token-saver` 는 3.55.0 에서 갱신이 멈췄으니 `sprag-cli` 로 옮기십시오.
 
+### Claude Code 플러그인으로 설치하기
+
+Sprag는 Claude Code 플러그인으로도 설치할 수 있습니다. 플러그인에는 CLI를 다루는 명령 세 개가 들어 있습니다. `/sprag:setup` 을 실행하기 전에는 아무것도 설치하지 않으며 이 명령은 바뀌는 항목을 먼저 보여 주고 동의를 받습니다.
+
+```bash
+claude plugin marketplace add rootstudioyaml/sprag --sparse .claude-plugin plugins
+claude plugin install sprag@sprag
+```
+
+그다음 세션에서 `/sprag:setup` 을 실행하십시오. `/sprag:route-scan` 은 더 싼 서브에이전트로 넘길 수 있는 요청을 찾고 `/sprag:savings` 는 위임한 실행이 아낀 금액을 보여 줍니다. `--sparse` 를 붙이면 플러그인 디렉터리만 받고 붙이지 않으면 웹사이트까지 든 저장소 전체를 받습니다. 자세한 내용은 [plugins/sprag](plugins/sprag/README.md)에 있습니다.
+
 ## 설치하면 바로 달라지는 것
 
 1. `npm i -g sprag-cli` 를 실행합니다. 훅과 상태줄, 추천 룰이 모든 프로젝트에

@@ -74,6 +74,17 @@ npm i -g sprag-cli   # Claude Code, plus Codex when it is installed
 
 If your package manager skips install scripts (pnpm, bun), run `sprag install` once after installing. The old `claude-token-saver` package stopped updating at 3.55.0, so move to `sprag-cli`.
 
+### Install as a Claude Code plugin
+
+Sprag is also a Claude Code plugin. The plugin carries three commands for the CLI and installs nothing until you run `/sprag:setup`, which lists every change and asks first.
+
+```bash
+claude plugin marketplace add rootstudioyaml/sprag --sparse .claude-plugin plugins
+claude plugin install sprag@sprag
+```
+
+Then run `/sprag:setup` in a session. `/sprag:route-scan` lists the requests that could go to a cheaper subagent, and `/sprag:savings` shows what the delegated runs saved. `--sparse` fetches the plugin directories only; without it the command clones the whole repository, website included. Details are in [plugins/sprag](plugins/sprag/README.md).
+
 ## After you install
 
 1. Run `npm i -g sprag-cli`. Hooks, the statusline and the starter rules are set

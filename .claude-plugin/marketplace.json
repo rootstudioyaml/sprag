@@ -1,0 +1,14 @@
+{
+  "name": "sprag",
+  "description": "Sprag for Claude Code: model delegation by rules from your own session logs, with a ledger of what each delegated run saved",
+  "owner": { "name": "DeepPulse", "url": "https://www.youtube.com/@DeepPulseKR" },
+  "plugins": [
+    {
+      "name": "sprag",
+      "source": "./plugins/sprag",
+      "description": "Sends Claude Code lookups, status checks and test runs to cheaper subagents by rules taken from your own session logs, and shows what each delegated run saved. Carries the commands for the sprag-cli npm package: run /sprag:setup once.",
+      "category": "productivity",
+      "tags": ["model-routing", "subagents", "cost", "token-usage", "statusline"]
+    }
+  ]
+}

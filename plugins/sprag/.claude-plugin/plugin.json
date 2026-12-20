@@ -1,0 +1,20 @@
+{
+  "name": "sprag",
+  "displayName": "Sprag",
+  "description": "Sends Claude Code lookups, status checks and test runs to cheaper subagents by rules taken from your own session logs, and shows what each delegated run saved. Carries the commands for the sprag-cli npm package: run /sprag:setup once.",
+  "author": { "name": "DeepPulse", "url": "https://www.youtube.com/@DeepPulseKR" },
+  "homepage": "https://sprag.io",
+  "repository": "https://github.com/rootstudioyaml/sprag",
+  "license": "Apache-2.0",
+  "keywords": [
+    "model-routing",
+    "subagents",
+    "delegation",
+    "haiku",
+    "sonnet",
+    "cost",
+    "token-usage",
+    "statusline",
+    "prompt-caching"
+  ]
+}

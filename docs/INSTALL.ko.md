@@ -49,6 +49,23 @@ npm의 `postinstall`은 전역 npm 설치일 때만 설정을 실행합니다. �
 
 > ⚠️ sudo로 글로벌 설치를 하면 Skill이 사용자 계정이 아니라 root의 `~/.claude`에 등록되는 함정이 있습니다. nvm이나 fnm, Volta를 사용해 사용자 영역에 설치하기를 권장합니다.
 
+### Claude Code 플러그인으로 설치하기
+
+Sprag는 저장소에 둔 마켓플레이스 파일을 통해 Claude Code 플러그인으로도 설치할 수 있습니다. 플러그인에는 명령 세 개가 들어 있고 훅은 없습니다. `/sprag:setup` 을 실행하기 전에는 아무것도 설치하지 않습니다. 이 명령은 설치로 바뀌는 항목을 보여 주고 답을 기다린 뒤 위와 같은 `npm i -g sprag-cli` 를 실행합니다.
+
+```bash
+claude plugin marketplace add rootstudioyaml/sprag --sparse .claude-plugin plugins
+claude plugin install sprag@sprag
+```
+
+| 명령 | 하는 일 |
+| :- | :- |
+| `/sprag:setup` | CLI를 설치하고 훅과 상태줄, 추천 룰을 등록합니다 |
+| `/sprag:route-scan` | 세션 기록에서 Haiku나 Sonnet으로 돌릴 수 있는 반복 요청을 찾습니다 |
+| `/sprag:savings` | 위임한 실행이 아낀 금액을 모델 변경별, 실행별로 보여 줍니다 |
+
+`--sparse` 를 붙이면 플러그인 디렉터리 두 개만 받고 붙이지 않으면 웹사이트까지 든 저장소 전체를 받습니다. Claude Code 안에서 시작한 설치에는 터미널이 붙어 있지 않아서 이미 쓰던 상태줄이 그대로 남습니다. 함께 표시하거나 교체하려면 터미널에서 `sprag install` 을 실행하십시오.
+
 ### 설치하면 켜지는 기능과 직접 켜야 하는 기능
 
 설치 시점에 비용이 들지 않는 기능은 전부 자동으로 켜집니다. 수동으로 남겨 둔 항목은 Claude Code 자체의 설정을 바꾸거나, 적용 범위를 사람이 정해 주어야 하는 것들뿐입니다.

@@ -49,6 +49,13 @@ sprag route-scan rules    # list the rules, rm <N> removes one
 sprag route-scan savings  # what each delegated run saved
 ```
 
+Sprag also installs as a Claude Code plugin. The plugin adds `/sprag:setup`, `/sprag:route-scan` and `/sprag:savings`, and `/sprag:setup` runs the npm install above after listing what it changes.
+
+```bash
+claude plugin marketplace add rootstudioyaml/sprag --sparse .claude-plugin plugins
+claude plugin install sprag@sprag
+```
+
 ## The four options side by side
 
 | | Who decides the model | Main session cache | Where the decision runs | How you check it worked |
