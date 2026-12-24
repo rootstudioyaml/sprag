@@ -50,7 +50,7 @@ One related non-bug: if your session model is already sonnet, a sonnet-delegatio
 
 Behind a LiteLLM gateway, `sprag profile-map --refresh` reads model aliases straight from the gateway's own `GET /model/info`, so route-scan no longer needs to wait on learned votes or a hand-edited `profile-map.json`. The refresh uses the same 5-minute check and 24-hour cache as the LiteLLM budget gauge. It never stores your auth token: each refresh reads it from `apiKeyHelper` at call time and lets it expire on the helper's own schedule. The three-step resolution order and the manual `profile-map.json` format are in [route-scan](./ROUTE_SCAN.md).
 
-## Pricing (Nov 2026)
+## Pricing (Dec 2026)
 
 Per million tokens (USD), as used by the cost estimator:
 
@@ -59,9 +59,11 @@ Per million tokens (USD), as used by the cost estimator:
 | `claude-fable-5-2` | Fable 5.2 | $8 | $10 | $16 | $0.20 | $40 |
 | `claude-fable-5-1` | Fable 5.1 / Mythos 5.1 | $10 | $12.50 | $20 | $0.25 | $50 |
 | `claude-fable-5` | Fable 5 / Mythos 5 | $10 | $12.50 | $20 | $1 | $50 |
+| `claude-opus-5-6` | Opus 5.6 | $4 | $5 | $8 | $0.20 | $20 |
 | `claude-opus-5-5` | Opus 5.5 | $4 | $5 | $8 | $0.20 | $20 |
 | `claude-opus-new` | Opus 4.5 / 4.6 / 4.7 / 4.8 / 5 | $5 | $6.25 | $10 | $0.50 | $25 |
 | `claude-opus-legacy` | Opus 4 / 4.1 / 3 | $15 | $18.75 | $30 | $1.50 | $75 |
+| `claude-sonnet-5-6` | Sonnet 5.6 | $2 | $2.50 | $4 | $0.10 | $10 |
 | `claude-sonnet-5-5` | Sonnet 5.5 | $2 | $2.50 | $4 | $0.10 | $10 |
 | `claude-sonnet-5` | Sonnet 5 | $2 | $2.50 | $4 | $0.20 | $10 |
 | `claude-sonnet` | Sonnet 3.7 / 4 / 4.5 / 4.6 | $3 | $3.75 | $6 | $0.30 | $15 |

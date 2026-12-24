@@ -63,12 +63,19 @@ test('a bare alias is priced as the model it meant on that date (#13)', () => {
     ['fable', '2026-11-09', 'claude-fable-5-2'],
     ['fable[1m]', '2026-11-10', 'claude-fable-5-2'],
     ['best', '2026-11-10', 'claude-fable-5-2'],
+    // Opus 5.6 and Sonnet 5.6 launched 2026-12-21 and took over the aliases in
+    // Claude Code 2.1.354.
+    ['opus', '2026-12-20', 'claude-opus-5-5'],
+    ['opus', '2026-12-21', 'claude-opus-5-6'],
+    ['opusplan', '2026-12-22', 'claude-opus-5-6'],
+    ['sonnet', '2026-12-20', 'claude-sonnet-5-5'],
+    ['sonnet[1m]', '2026-12-21', 'claude-sonnet-5-6'],
   ];
   for (const [alias, at, tier] of cases) assert.equal(detectPricingTier(alias, { at }), tier, `${alias} @ ${at}`);
   // Today the aliases mean the newest models, not the legacy tiers they used to fall to.
-  assert.equal(detectPricingTier('opus'), 'claude-opus-5-5');
+  assert.equal(detectPricingTier('opus'), 'claude-opus-5-6');
   assert.equal(detectPricingTier('haiku'), 'claude-haiku-5-5');
-  assert.equal(detectPricingTier('sonnet'), 'claude-sonnet-5-5');
+  assert.equal(detectPricingTier('sonnet'), 'claude-sonnet-5-6');
   assert.equal(detectPricingTier('fable'), 'claude-fable-5-2');
 });
 

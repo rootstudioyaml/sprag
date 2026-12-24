@@ -3,7 +3,9 @@
  * Source: https://platform.claude.com/docs/en/about-claude/pricing
  * Prices per million tokens (USD). Updated 2026-10 for Fable 5.1, Opus 5.5,
  * Sonnet 5 / 5.5 and Haiku 5.5 (checked against the pricing page 2026-10-09),
- * and 2026-11 for Fable 5.2 (from the Claude Code release notes).
+ * 2026-11 for Fable 5.2 (from the Claude Code release notes), and 2026-12 for
+ * Opus 5.6 and Sonnet 5.6 (every Claude row checked against the pricing page
+ * 2026-12-24).
  *
  * Note: Opus 4.5/4.6/4.7 use reduced pricing ($5/$25) vs. older Opus 4/4.1 ($15/$75).
  * Cache writes are now tracked separately for 5m and 1h TTLs, each with their own rate.
@@ -23,8 +25,8 @@ export const LONG_PROMPT_THRESHOLD = 100_000;
 // always priced at the rate that applied when it happened (#15).
 const PRICE_HISTORY = {
   // Fable 5.2 — $8/$40 with $0.20 cache reads (Claude Code 2.1.321 release
-  // notes, 2026-11-09). The notes give no cache write rates, so the 5m/1h
-  // rows assume the standard multipliers (1.25x and 2x input).
+  // notes, 2026-11-09). Cache writes are $10 (5m) and $16 (1h) on the
+  // pricing page.
   'claude-fable-5-2': [{
     from: null,
     input: 8.0,
@@ -53,6 +55,15 @@ const PRICE_HISTORY = {
     cacheWrite1h: 20.0,
     cacheRead: 1.0,
     output: 50.0,
+  }],
+  // Opus 5.6 — launched 2026-12-21 at Opus 5.5's prices.
+  'claude-opus-5-6': [{
+    from: null,
+    input: 4.0,
+    cacheWrite5m: 5.0,
+    cacheWrite1h: 8.0,
+    cacheRead: 0.2,
+    output: 20.0,
   }],
   // Opus 5.5 — cheaper than the Opus 4.5-5 tier below.
   'claude-opus-5-5': [{
@@ -89,6 +100,16 @@ const PRICE_HISTORY = {
     cacheWrite5m: 2.5,
     cacheWrite1h: 4.0,
     cacheRead: 0.2,
+    output: 10.0,
+  }],
+  // Sonnet 5.6 — launched 2026-12-21 at Sonnet 5.5's current prices, with
+  // $0.10 cache reads from the start.
+  'claude-sonnet-5-6': [{
+    from: null,
+    input: 2.0,
+    cacheWrite5m: 2.5,
+    cacheWrite1h: 4.0,
+    cacheRead: 0.1,
     output: 10.0,
   }],
   // Sonnet 5.5 — launched 2026-09-28 with Sonnet 5's prices. Cache reads were
@@ -213,6 +234,7 @@ const ALIAS_HISTORY = {
     { from: '2026-05-28', model: 'claude-opus-4-8' },
     { from: '2026-07-24', model: 'claude-opus-5' },
     { from: '2026-09-22', model: 'claude-opus-5-5' },
+    { from: '2026-12-21', model: 'claude-opus-5-6' },
   ],
   sonnet: [
     { from: '2025-05-22', model: 'claude-sonnet-4-20250514' },
@@ -220,6 +242,7 @@ const ALIAS_HISTORY = {
     { from: '2026-02-17', model: 'claude-sonnet-4-6' },
     { from: '2026-06-30', model: 'claude-sonnet-5' },
     { from: '2026-09-28', model: 'claude-sonnet-5-5' },
+    { from: '2026-12-21', model: 'claude-sonnet-5-6' },
   ],
   haiku: [
     { from: null, model: 'claude-3-5-haiku-20241022' },
@@ -274,8 +297,9 @@ export function detectPricingTier(model, { at } = {}) {
   }
 
   if (m.includes('opus')) {
-    // 5.5 first: `opus-5-5` would otherwise match the generic 5+ pattern, and
+    // 5.6 and 5.5 first: `opus-5-5` would otherwise match the generic 5+ pattern, and
     // `(?!\d)` keeps `opus-5-20260101` (Opus 5 with a date) out of 5.5.
+    if (/opus[-_.]?5[-_.]6(?!\d)/.test(m)) return 'claude-opus-5-6';
     if (/opus[-_.]?5[-_.]5(?!\d)/.test(m)) return 'claude-opus-5-5';
     // Opus 4.5, 4.6, 4.7, and future 5+ use the new reduced pricing.
     if (/opus[-_.]?4[-_.]?[5-9]\b/.test(m)) return 'claude-opus-new';
@@ -296,6 +320,7 @@ export function detectPricingTier(model, { at } = {}) {
   }
 
   if (m.includes('sonnet')) {
+    if (/sonnet[-_.]?5[-_.]6(?!\d)/.test(m)) return 'claude-sonnet-5-6';
     if (/sonnet[-_.]?5[-_.]5(?!\d)/.test(m)) return 'claude-sonnet-5-5';
     // Sonnet 5 incl. date-suffixed ids; the 3.x/4.x ids never put a 5 right
     // after the family name (`claude-3-5-sonnet-2024…` has it before).
@@ -317,12 +342,14 @@ const TIER_RANK = {
   'claude-fable-5': 3,
   'claude-fable-5-1': 3,
   'claude-fable-5-2': 3,
+  'claude-opus-5-6': 2,
   'claude-opus-5-5': 2,
   'claude-opus-legacy': 2,
   'claude-opus-new': 2,
   'claude-sonnet': 1,
   'claude-sonnet-5': 1,
   'claude-sonnet-5-5': 1,
+  'claude-sonnet-5-6': 1,
   'claude-haiku-5-5': 0,
   'claude-haiku-4-5': 0,
   'claude-haiku-3-5': 0,
@@ -383,7 +410,7 @@ export function modelRank(model) {
 /**
  * Price rank each delegation tier targets: T2 → haiku, T1 → sonnet, T1H → opus.
  * T1H is worth it only from a rank-3 (Fable/Mythos) session. Fable 5.2
- * ($8/$40) still costs twice Opus 5.5 ($4/$20), so it keeps rank 3 and a
+ * ($8/$40) still costs twice Opus 5.6 ($4/$20), so it keeps rank 3 and a
  * Fable 5.2 session still saves about half by handing heavy work to opus.
  */
 export const TIER_TARGET_RANK = { T2: 0, T1: 1, T1H: 2 };
