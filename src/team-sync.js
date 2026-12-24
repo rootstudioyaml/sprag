@@ -198,6 +198,19 @@ export const LEDGER_RETRY_MAX_MS = 60 * 60 * 1000;
 const IN_FLIGHT_MS = 2 * 60 * 1000;
 export const LEDGER_WINDOW_DAYS = 30;
 
+/**
+ * The first local day whose uploaded spend a price-table correction changed.
+ * A sync normally re-sends only the day before the watermark, so days uploaded
+ * at a wrong rate would keep it on the server. Each machine re-sends from this
+ * day once and then stores it as `repricedFrom`. Move it when a later
+ * correction changes days that are already uploaded.
+ *
+ * 2026-12-20: Opus 5.6 and Sonnet 5.6 launched on 2026-12-21 and were priced
+ * at the Opus 5 and Sonnet 5 rates through v3.145.0. One day earlier, because
+ * a launch-day session can start on the 20th in local time.
+ */
+export const REPRICED_FROM = '2026-12-20';
+
 /** Retry delay after n consecutive failed ledger syncs: 15, 30, 60 minutes, then 60. */
 export function ledgerRetryDelayMs(failures) {
   const n = Math.max(1, Math.floor(Number(failures) || 1));
@@ -229,6 +242,7 @@ export function teamSyncDue(state, now = Date.now()) {
  * `changedSince` (ms) is the earliest event time the delegation ledger changed
  * since the last upload, for instance a rescan repricing runs from last week.
  * The window reaches back to that day too, still no further than 30 days.
+ * The same goes for REPRICED_FROM until this machine has re-sent from it.
  */
 export function ledgerWindow(state, now = Date.now(), { gateway = false, changedSince = null } = {}) {
   const today = new Date(now);
@@ -245,6 +259,11 @@ export function ledgerWindow(state, now = Date.now(), { gateway = false, changed
     const c = new Date(changedSince);
     const changedDay = new Date(c.getFullYear(), c.getMonth(), c.getDate());
     if (changedDay < start) start = changedDay < earliest ? earliest : changedDay;
+  }
+  if (state?.repricedFrom !== REPRICED_FROM) {
+    const [y, m, d] = REPRICED_FROM.split('-').map(Number);
+    const repriced = new Date(y, m - 1, d);
+    if (repriced < start) start = repriced < earliest ? earliest : repriced;
   }
   const startKey = dayKey(start.getTime());
   // aggregateDaily cuts by time, so ask for a little more and filter by day below
@@ -1072,7 +1091,7 @@ export async function syncTeam({
     await ledgerUpsert({ memberKey: state.memberKey, rows, version, dir, fetch });
     const { r, rules } = await pullRules({ memberKey: state.memberKey, dir, fetch, now });
     const ruleStats = await reportRuleStats({ state, dir, fetch, now });
-    const next = withRulesMeta({ ...state, ...ruleStats, lastSyncAt: now, lastSyncAttemptAt: now, lastSyncRows: rows.length, ledgerSyncedThrough: dayKey(now) }, r, now);
+    const next = withRulesMeta({ ...state, ...ruleStats, lastSyncAt: now, lastSyncAttemptAt: now, lastSyncRows: rows.length, ledgerSyncedThrough: dayKey(now), repricedFrom: REPRICED_FROM }, r, now);
     if (gatewayOk) next.gatewaySyncedThrough = dayKey(now);
     else if (gatewayDaily && gatewayDaily.error) next.lastGatewayError = gatewayDaily.error;
     if (gatewayOk || !hasGateway) delete next.lastGatewayError;
