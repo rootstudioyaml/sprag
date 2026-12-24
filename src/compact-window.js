@@ -337,7 +337,7 @@ export function setAutoCompactWindow({ root = process.cwd(), scope = 'global', v
     return { ok: false, error: `Invalid window: ${value} (expected ${MIN_WINDOW}–${MAX_WINDOW} tokens, e.g. 400000 or 400k)` };
   }
   if (typeof models !== 'string' || models.trim() === '') {
-    return { ok: false, error: 'Choose the models: all, or one model id such as claude-opus-5-5.' };
+    return { ok: false, error: 'Choose the models: all, or one model id such as claude-opus-5-6.' };
   }
   const path = scope === 'global' ? userSettingsPath() : join(root, '.claude', 'settings.json');
   let json = {};

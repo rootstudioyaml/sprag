@@ -3,7 +3,7 @@
  *   sprag compact-window                      # status
  *   sprag compact-window set --global --all-models              # 500k for every model in ~/.claude/settings.json
  *   sprag compact-window set --project --all-models             # same, in <root>/.claude/settings.json
- *   sprag compact-window set --global --model claude-opus-5-5   # 500k for that model only
+ *   sprag compact-window set --global --model claude-opus-5-6   # 500k for that model only
  *   sprag compact-window set --global --all-models --value 600k
  *   sprag compact-window off | on             # toggle the statusline chip and the session briefing
  *
@@ -52,8 +52,8 @@ export async function run({ args, hasFlag }) {
     const all = hasFlag('--all-models');
     if (all === !!model) {
       console.error(ko
-        ? '적용할 모델을 하나만 고르세요 (사용자에게 먼저 확인): --all-models (모든 모델에 같은 값, 같은 파일의 모델별 값은 지웁니다) 또는 --model <모델 id> (그 모델에만, 예: claude-opus-5-5)'
-        : 'Pick exactly one (confirm with the user first): --all-models (one value for every model; per-model values in that file are removed) or --model <model id> (that model only, e.g. claude-opus-5-5)');
+        ? '적용할 모델을 하나만 고르세요 (사용자에게 먼저 확인): --all-models (모든 모델에 같은 값, 같은 파일의 모델별 값은 지웁니다) 또는 --model <모델 id> (그 모델에만, 예: claude-opus-5-6)'
+        : 'Pick exactly one (confirm with the user first): --all-models (one value for every model; per-model values in that file are removed) or --model <model id> (that model only, e.g. claude-opus-5-6)');
       console.error(`  ${cw.modelSettingsNotice(cw.claudeCodeVersion(), ko)}`);
       process.exit(1);
     }
@@ -126,7 +126,7 @@ export async function run({ args, hasFlag }) {
       : `  Until then every request re-bills the whole context. 1M is too large — pick something in ${fmt(s.recommendedMin)}–${fmt(s.recommendedMax)} (default ${fmt(s.recommended)}, override with --value). The 1M window itself stays.`);
     console.log(`\n  sprag compact-window set --global --all-models     (~/.claude/settings.json, ${fmt(s.recommended)})`);
     console.log(`  sprag compact-window set --project --all-models    (<root>/.claude/settings.json, ${fmt(s.recommended)})`);
-    console.log(`  sprag compact-window set --global --model ${cw.canonicalModelId(s.windowModelKey || s.model) || 'claude-opus-5-5'}   (${ko ? '그 모델에만' : 'that model only'})`);
+    console.log(`  sprag compact-window set --global --model ${cw.canonicalModelId(s.windowModelKey || s.model) || 'claude-opus-5-6'}   (${ko ? '그 모델에만' : 'that model only'})`);
     console.log(`  sprag compact-window set --global --all-models --value ${fmt(s.recommendedMax)}`);
     console.log(`  ${cw.modelSettingsNotice(cw.claudeCodeVersion(), ko)}`);
     console.log(ko ? '  (적용 범위와 모델 범위는 사용자에게 먼저 확인할 것)' : '  (confirm the scope and the models with the user first)');

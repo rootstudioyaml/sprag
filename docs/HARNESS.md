@@ -48,7 +48,7 @@ Claude Code compacts when usage approaches `min(autoCompactWindow, model max con
 sprag compact-window                       # status (model, window, value, source)
 sprag compact-window set --global --all-models              # pin 500k (mid-band) for every model in ~/.claude/settings.json
 sprag compact-window set --project --all-models             # pin it in <root>/.claude/settings.json
-sprag compact-window set --global --model claude-opus-5-5   # pin it for that model only
+sprag compact-window set --global --model claude-opus-5-6   # pin it for that model only
 sprag compact-window set --global --all-models --value 600k # explicit value (100k–1M)
 sprag compact-window off | on              # toggle the chip and the briefing
 ```
@@ -58,7 +58,7 @@ sprag compact-window off | on              # toggle the chip and the briefing
 - `--all-models` writes the top-level `autoCompactWindow` and removes the per-model values in that file, because a per-model value beats the top-level key for its model. `--model <id>` writes only `modelSettings.<id>.autoCompactWindow`, the slot `/autocompact` uses. A bare alias such as `opus` is refused because its version is unknown; give the full id. Per-model values are only read by Claude Code 2.1.288 or later, so `set --model` and the suggestions that offer it show the installed Claude Code version and whether the value will apply.
 - Every other key in `settings.json` is preserved and a `.bak` is written first. Malformed JSON aborts the write untouched.
 - An exported `CLAUDE_CODE_AUTO_COMPACT_WINDOW` beats settings.json; `set` detects that and says so.
-- Since Claude Code 2.1.288 `/autocompact` saves a per-model value under `modelSettings.<model id>.autoCompactWindow`; sprag reads that first (it beats the top-level key in the same file) and leaves a saved `auto` alone, since `/autocompact auto` is a deliberate choice of the model default. `off` silences both the statusline chip and the session briefing.
+- Since Claude Code 2.1.288 `/autocompact` saves a per-model value under `modelSettings.<model id>.autoCompactWindow`; sprag reads that first (it beats the top-level key in the same file) and leaves a saved `auto` alone, since `/autocompact auto` is a deliberate choice of the model default. A value saved for one version does not carry over to the next: after a move from Opus 5.5 to Opus 5.6, set it again for `claude-opus-5-6`, or use `--all-models`, which covers later versions too. `off` silences both the statusline chip and the session briefing.
 
 ## 🌱 seed: delegation that works from the first session
 

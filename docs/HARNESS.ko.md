@@ -48,7 +48,7 @@ Claude Code는 `min(autoCompactWindow, 모델 최대 창)`에 가까워지면 �
 sprag compact-window                       # 현재 상태 (모델·창·설정값·출처)
 sprag compact-window set --global --all-models              # ~/.claude/settings.json 에 모든 모델 50만 고정 (범위 중간)
 sprag compact-window set --project --all-models             # <root>/.claude/settings.json 에 고정
-sprag compact-window set --global --model claude-opus-5-5   # 그 모델에만 고정
+sprag compact-window set --global --model claude-opus-5-6   # 그 모델에만 고정
 sprag compact-window set --global --all-models --value 600k # 값 직접 지정 (10만~1M)
 sprag compact-window off | on              # 칩과 브리핑 토글
 ```
@@ -58,7 +58,7 @@ sprag compact-window off | on              # 칩과 브리핑 토글
 - `--all-models`는 최상위 `autoCompactWindow`에 쓰고 같은 파일의 모델별 값은 지웁니다. 모델별 값이 남아 있으면 그 모델에는 최상위 값이 적용되지 않기 때문입니다. `--model <id>`는 `/autocompact`와 같은 자리인 `modelSettings.<id>.autoCompactWindow`에만 씁니다. `opus` 같은 별칭은 버전을 알 수 없어 받지 않으므로 정식 id를 적어야 합니다. 모델별 값은 Claude Code 2.1.288 이상에서만 쓰이므로 `set --model`과 그 옵션을 안내하는 곳에서 설치된 Claude Code 버전과 적용 여부를 함께 보여 줍니다.
 - 기존 `settings.json`의 다른 키는 그대로 보존하고 `.bak`을 남깁니다. JSON이 깨져 있으면 아무것도 쓰지 않고 중단합니다.
 - 셸에 `CLAUDE_CODE_AUTO_COMPACT_WINDOW`가 export돼 있으면 그쪽이 settings.json보다 우선합니다 (`set`이 이 경우를 감지해 알려줍니다).
-- Claude Code 2.1.288부터 `/autocompact`는 값을 `modelSettings.<모델 id>.autoCompactWindow`에 모델별로 저장합니다. sprag는 그 값을 먼저 읽고(같은 파일의 최상위 키보다 우선) `/autocompact auto`로 저장한 `auto`는 사용자가 모델 기본값을 직접 고른 것이므로 경고하지 않습니다. `off`는 상태줄 칩과 세션 브리핑을 함께 끕니다.
+- Claude Code 2.1.288부터 `/autocompact`는 값을 `modelSettings.<모델 id>.autoCompactWindow`에 모델별로 저장합니다. sprag는 그 값을 먼저 읽고(같은 파일의 최상위 키보다 우선) `/autocompact auto`로 저장한 `auto`는 사용자가 모델 기본값을 직접 고른 것이므로 경고하지 않습니다. 한 버전에 저장한 값은 다음 버전으로 이어지지 않습니다. Opus 5.5에서 5.6으로 옮겼다면 `claude-opus-5-6`에 다시 설정하거나 이후 버전에도 적용되는 `--all-models`를 쓰십시오. `off`는 상태줄 칩과 세션 브리핑을 함께 끕니다.
 
 ## 🌱 seed: 설치 직후부터 위임이 걸리게 하는 시작 룰
 
