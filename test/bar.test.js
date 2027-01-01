@@ -415,6 +415,45 @@ test('Claude context: the newest main-thread prompt, skipping sidechain lines, w
   assert.equal(row(dataDir).context.tokens, 166_000);
 });
 
+// A session that never rendered a statusline (started by a script, or shown in a client that draws none) has no window
+// of its own on record. It showed a bare token count and no gauge, and on the day this was found it was the fullest
+// session on the dashboard: 578k against the 700k its model compacts at.
+test('Claude context: a session with no window on record borrows the newest one reported for its model', (t) => {
+  const claudeDir = tmp(t);
+  const dataDir = tmp(t);
+  writeSession(claudeDir, 100);
+  writeTranscript(claudeDir, 'sid-100', [turn([10, 5000, 572_990], { model: 'claude-opus-5-6' })]); // 578000 in all
+  const row = () => collect(t, { claudeDir, dataDir, ps: () => parsePs(PS_TEXT) }).sessions.find((s) => s.pid === 100);
+  const record = (sessions) => writeJson(dataDir, 'ctx-window.json', { sessions });
+  const at = Date.now();
+
+  // The newest record of the same model decides, whatever its spelling; another model's record does not count.
+  record({
+    older: { size: 200_000, ts: at - 60_000, model: 'claude-opus-5-6' },
+    newest: { size: 1_000_000, ts: at - 1_000, model: 'claude-opus-5-6[1m]', compact: 700_000 },
+    other: { size: 200_000, ts: at, model: 'claude-sonnet-5-5', compact: 150_000 },
+  });
+  assert.deepEqual(row().context, { tokens: 578_000, window: 700_000, pct: 83, borrowed: true });
+
+  // A session already past the borrowed auto-compact window is not compacting there: the full window applies.
+  record({ newest: { size: 1_000_000, ts: at, model: 'claude-opus-5-6', compact: 400_000 } });
+  assert.deepEqual(row().context, { tokens: 578_000, window: 1_000_000, pct: 58, borrowed: true });
+  // A request may run slightly past the window before compaction catches up.
+  record({ newest: { size: 1_000_000, ts: at, model: 'claude-opus-5-6', compact: 560_000 } });
+  assert.deepEqual(row().context, { tokens: 578_000, window: 560_000, pct: 103, borrowed: true });
+  // No auto-compact window on that record: its full window.
+  record({ newest: { size: 1_000_000, ts: at, model: 'claude-opus-5-6' } });
+  assert.deepEqual(row().context, { tokens: 578_000, window: 1_000_000, pct: 58, borrowed: true });
+
+  // Nothing reported for this model: the count alone, as before.
+  record({ other: { size: 200_000, ts: at, model: 'claude-sonnet-5-5' } });
+  assert.deepEqual(row().context, { tokens: 578_000, window: null, pct: null });
+
+  // The session's own record always wins, and is not marked as borrowed.
+  record({ 'sid-100': { size: 1_000_000, ts: at, compact: 600_000 }, newest: { size: 1_000_000, ts: at, model: 'claude-opus-5-6', compact: 700_000 } });
+  assert.deepEqual(row().context, { tokens: 578_000, window: 600_000, pct: 96 });
+});
+
 test('Claude model: the statusline-reported id first, else the last real model in the transcript, never <synthetic>', (t) => {
   const claudeDir = tmp(t);
   const dataDir = tmp(t);

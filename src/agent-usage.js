@@ -26,7 +26,8 @@ import { readdirSync, statSync, openSync, readSync, closeSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { dirname, join, sep } from 'node:path';
 import { loadRecentSnapshot } from './caps-cache.js';
-import { liveCompactWindowFor, liveModelFor, liveWindowFor } from './ctx-window-cache.js';
+import { borrowedWindow, liveCompactWindowFor, liveModelFor, liveWindowFor } from './ctx-window-cache.js';
+import { canonicalModelId } from './compact-window.js';
 import { peekCached } from './session-cache.js';
 import { sessionCostAcross } from './claude-price.js';
 import { labelForKey, windowLabel } from './window-labels.js';
@@ -174,6 +175,10 @@ export function claudeUsage({ cache, transcript, sessionId, env, now }) {
   return { tokens, requests, costUsd };
 }
 
+// A request can run a little past the auto-compact window before compaction
+// catches up. Beyond this the borrowed window does not describe the session.
+const BORROWED_COMPACT_SLACK = 1.05;
+
 /**
  * Model, context, usage and compaction count of one Claude session. `cache` is
  * the loaded session-cache.json, shared by every row of one snapshot.
@@ -185,8 +190,14 @@ export function claudeUsage({ cache, transcript, sessionId, env, now }) {
  * `context.window` is the auto-compact window the statusline counted against
  * when it recorded one, otherwise the full window it reported.
  *
+ * A session with no record of its own (it never rendered a statusline) borrows
+ * the newest window another session reported for the same model, and says so
+ * with `context.borrowed`. The borrowed auto-compact window applies only while
+ * the session still fits in it: a session already past that window is plainly
+ * not compacting there, so it is measured against the full window instead.
+ *
  * @returns {{ model: string|null, modelName: string|null,
- *             context: { tokens: number, window: number|null, pct: number|null }|null,
+ *             context: { tokens: number, window: number|null, pct: number|null, borrowed?: true }|null,
  *             usage: object|null, compactions: number|null }}
  */
 export function claudeSessionDetail({ sessionId, transcript, dataDir, cache, env, now }) {
@@ -202,8 +213,17 @@ export function claudeSessionDetail({ sessionId, transcript, dataDir, cache, env
       if (wide) tokens = lastContextTokens(wide);
     }
     if (tokens !== null) {
-      const window = liveCompactWindowFor(sessionId, ctxPath) ?? liveWindowFor(sessionId, ctxPath);
-      detail.context = { tokens, window, pct: window ? Math.round(tokens / window * 100) : null };
+      let window = liveCompactWindowFor(sessionId, ctxPath) ?? liveWindowFor(sessionId, ctxPath);
+      let borrowed = false;
+      if (window === null) {
+        const key = canonicalModelId(detail.model);
+        const seen = key ? borrowedWindow((id) => canonicalModelId(id) === key, ctxPath) : null;
+        if (seen) {
+          window = seen.compact !== null && tokens <= seen.compact * BORROWED_COMPACT_SLACK ? seen.compact : seen.size;
+          borrowed = true;
+        }
+      }
+      detail.context = { tokens, window, pct: window ? Math.round(tokens / window * 100) : null, ...(borrowed ? { borrowed: true } : {}) };
     }
     detail.usage = claudeUsage({ cache, transcript, sessionId, env, now });
     const own = typeof transcript === 'string' ? peekCached(cache, transcript) : null;

@@ -124,6 +124,30 @@ export function liveWindowsByModel() {
     .map((s) => ({ model: s.model, size: s.size, ts: s.ts }));
 }
 
+/**
+ * The newest window any session reported for a model `same` accepts: its full
+ * size and, when that session recorded one, the auto-compact window its
+ * percentage was counted against. Null when no session reported that model.
+ *
+ * For a session that never rendered a statusline of its own (started by a
+ * script, or shown in a client that draws none). `sprag bar` listed such a
+ * session with a bare token count and no gauge, and on the day this was found
+ * it was the fullest session on the screen: 578k tokens against the 700k every
+ * other session of that model compacts at. `file` is as in liveWindowFor.
+ *
+ * @param {(model: string) => boolean} same
+ * @returns {{ size: number, compact: number|null }|null}
+ */
+export function borrowedWindow(same, file = ctxWindowCachePath()) {
+  let best = null;
+  for (const s of Object.values(load(file).sessions)) {
+    if (!s || !validSize(s.size) || !Number.isFinite(s.ts) || typeof s.model !== 'string' || s.model === '') continue;
+    if (!same(s.model)) continue;
+    if (!best || s.ts > best.ts) best = s;
+  }
+  return best ? { size: best.size, compact: validSize(best.compact) ? best.compact : null } : null;
+}
+
 /** The model id a session's statusline payload reported, or null. `file` is as in liveWindowFor. */
 export function liveModelFor(sessionId, file = ctxWindowCachePath()) {
   if (typeof sessionId !== 'string' || sessionId === '') return null;
