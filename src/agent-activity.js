@@ -81,6 +81,7 @@ import { sessionDetail, sessionTitleHints, subagentDetail, tidy } from './agent-
 import { shortModelName } from './formatters/statusline.js';
 import { writeStateFile } from './state-file.js';
 import { currentWarnings } from './agent-warnings.js';
+import { delegationSavedTotals } from './savings-ledger.js';
 import {
   readTail, claudeLimits, claudeSessionDetail, recentRollouts, defaultOpenFiles, pickRollout,
   readRollout, codexRowFields, codexLimits,
@@ -384,6 +385,7 @@ function claudeRow(file, { claudeDir, dataDir, now, table, env, getCache, detail
     context: usage.context,
     usage: usage.usage,
     compactions: usage.compactions,
+    delegated: usage.delegated,
     cpu: table ? 0 : null,
     cpuPct: null,
     rssMb: table ? 0 : null,
@@ -407,6 +409,43 @@ function compareRows(a, b) {
   return busy(a) - busy(b) || (a.name < b.name ? -1 : a.name > b.name ? 1 : 0) || a.pid - b.pid;
 }
 
+/** Pairs listed in the snapshot's `routing`. The rest still count in its totals. */
+const ROUTING_PAIRS = 4;
+
+/**
+ * The delegation ledger's totals for the folder a snapshot reads. The ledger
+ * lives in the user data folder alone, so a snapshot of any other folder (a
+ * test's) has no routing figures instead of this machine's.
+ */
+function defaultRoutingTotals({ dataDir, now }) {
+  return dataDir === userDataDir() ? delegationSavedTotals(now, dataDir) : null;
+}
+
+/**
+ * What delegation saved since the routing reset mark, as the snapshot carries
+ * it: the statusline's "Routing saved" headline for a menu bar app. `savedUsd`
+ * is net and can be negative, `spentUsd` is what the same runs cost on the
+ * models they ran on, `since` is the reset mark in milliseconds (null when the
+ * figures were never reset) and `pairs` are the largest model changes, by
+ * family. Null while the ledger holds no run, so a reader draws nothing
+ * instead of a zero.
+ *
+ * @param {ReturnType<typeof delegationSavedTotals>|null} totals
+ */
+export function routingSummary(totals) {
+  const pairs = Array.isArray(totals?.pairs) ? totals.pairs.filter((p) => p && Number(p.runs) > 0) : [];
+  const runs = pairs.reduce((n, p) => n + Number(p.runs), 0);
+  if (runs <= 0 || !Number.isFinite(Number(totals.total))) return null;
+  const cents = (usd) => Math.round(Number(usd) * 100) / 100;
+  return {
+    savedUsd: cents(totals.total),
+    spentUsd: Number.isFinite(Number(totals.spent)) ? cents(totals.spent) : null,
+    runs,
+    since: Number.isFinite(totals.since) ? totals.since : null,
+    pairs: pairs.slice(0, ROUTING_PAIRS).map((p) => ({ from: String(p.from), to: String(p.to), runs: Number(p.runs), usd: cents(p.usd) })),
+  };
+}
+
 /**
  * One snapshot of every running agent session. Never throws: a missing sessions
  * folder gives zero rows and a failed `ps` gives rows with null resources.
@@ -425,6 +464,7 @@ export function collectActivity({
   selfPid = process.pid,
   lang = userLanguage(),
   warningsOf = currentWarnings,
+  routingOf = defaultRoutingTotals,
   detail = false,
 } = {}) {
   let codexPidsOf = null;
@@ -466,7 +506,7 @@ export function collectActivity({
       const row = {
         agent: 'codex', pid: p.pid, sessionId: null, name: 'codex', title: null, project: null, cwd: null, kind: null,
         state: null, stateSince: null, waitingFor: null, tools: [], subagents: 0,
-        model: null, modelName: null, effort: null, context: null, usage: null,
+        model: null, modelName: null, effort: null, context: null, usage: null, delegated: null,
         cpu: 0, cpuPct: null, rssMb: 0, procs: 0,
       };
       if (detail) row.detail = { prompt: null, reply: null, recent: [], agents: [], endedAgents: [], procs: [] };
@@ -568,6 +608,8 @@ export function collectActivity({
     const found = warningsOf({ dataDir, now, lang, limits: claude });
     warnings = Array.isArray(found) ? found : [];
   } catch { warnings = []; }
+  let routing = null;
+  try { routing = routingSummary(routingOf({ dataDir, now })); } catch { routing = null; }
   return {
     at: now,
     resources,
@@ -575,6 +617,7 @@ export function collectActivity({
     animal,
     standing,
     usage: { claude, codex: codexUsage },
+    routing,
     warnings,
     totals: {
       sessions: rows.length,

@@ -9,7 +9,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync, readFileSync, utimesSync
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import {
-  parsePs, readClaudeSessions, pendingTools, collectActivity, PS_ARGS, pickTitle,
+  parsePs, readClaudeSessions, pendingTools, collectActivity, PS_ARGS, pickTitle, routingSummary,
 } from '../src/agent-activity.js';
 import {
   formatDuration, formatMem, formatTokens, formatUsd, activityLabel, renderText, renderSwiftBar, pluginScript, run,
@@ -175,7 +175,7 @@ test('a codex process with no codex or Claude session above it is one row, and i
   assert.deepEqual(snap.sessions[0], {
     agent: 'codex', pid: 400, sessionId: null, name: 'codex', title: null, project: null, cwd: null, kind: null,
     state: null, stateSince: null, waitingFor: null, tools: [], subagents: 0,
-    model: null, modelName: null, effort: null, context: null, usage: null,
+    model: null, modelName: null, effort: null, context: null, usage: null, delegated: null,
     cpu: 4.5, cpuPct: 1.1, rssMb: 55, procs: 3,
   });
   // A codex started inside a Claude session is part of that session, not a row.
@@ -501,6 +501,73 @@ test('Claude usage: the session and its subagent transcripts from the parse cach
   // totals.costUsd adds the rows that have a cost.
   const snap = collect(t, { claudeDir, dataDir, ps: () => parsePs(PS_TEXT) });
   assert.equal(snap.totals.costUsd, usage.costUsd);
+});
+
+test('Claude delegated: the subagent runs a session started, by model family, with what they cost', (t) => {
+  const claudeDir = tmp(t);
+  const dataDir = tmp(t);
+  writeSession(claudeDir, 100);
+  writeSession(claudeDir, 200);
+  const transcript = writeTranscript(claudeDir, 'sid-100', [turn([1, 1, 1])]);
+  const quiet = writeTranscript(claudeDir, 'sid-200', [turn([1, 1, 1])]);
+  const totals = (input, output) => ({ input, cacheCreation: 0, cacheRead: 0, ephemeral5m: 0, ephemeral1h: 0, output });
+  const entry = (requestCount, tot, model) => ({ mtimeMs: 1, size: 1, s: { sessionId: 'x', startTime: null, endTime: null, requestCount, totals: tot, maxContextPerRequest: 0, model, gatewayObserved: false } });
+  const subDir = join(dirname(transcript), 'sid-100', 'subagents');
+  writeJson(dataDir, 'session-cache.json', { version: 7, entries: {
+    [transcript]: entry(3, totals(1_000_000, 20_000), 'claude-opus-5-5'),
+    [quiet]: entry(3, totals(1_000_000, 20_000), 'claude-opus-5-5'),
+    [join(subDir, 'agent-a.jsonl')]: entry(2, totals(100_000, 4_000), 'claude-sonnet-5-5'),
+    [join(subDir, 'agent-b.jsonl')]: entry(1, totals(50_000, 1_000), 'claude-sonnet-5-5'),
+    [join(subDir, 'agent-c.jsonl')]: entry(4, totals(200_000, 9_000), 'claude-haiku-5-5'),
+    // A transcript that never made a request: a run that did not start working.
+    [join(subDir, 'agent-d.jsonl')]: entry(0, totals(0, 0), 'unknown'),
+    // Another session whose id starts the same.
+    [join(dirname(transcript), 'sid-1000', 'subagents', 'agent-x.jsonl')]: entry(9, totals(9999, 9999), 'claude-sonnet-5-5'),
+  } });
+  const snap = collect(t, { claudeDir, dataDir, ps: () => parsePs(PS_TEXT) });
+  const d = snap.sessions.find((s) => s.pid === 100).delegated;
+  assert.equal(d.runs, 3);
+  assert.deepEqual(d.families, [{ family: 'sonnet', runs: 2 }, { family: 'haiku', runs: 1 }]);
+  const expected = estimateCost(totals(100_000, 4_000), 'claude-sonnet-5-5').actual + estimateCost(totals(50_000, 1_000), 'claude-sonnet-5-5').actual
+    + estimateCost(totals(200_000, 9_000), 'claude-haiku-5-5').actual;
+  assert.ok(Math.abs(d.costUsd - expected) <= 0.011, `${d.costUsd} vs ${expected}`);
+  // The runs are part of the session's own cost, not beside it.
+  assert.ok(d.costUsd < snap.sessions.find((s) => s.pid === 100).usage.costUsd);
+  // A session that started none, and a Codex row, carry null.
+  assert.equal(snap.sessions.find((s) => s.pid === 200).delegated, null);
+  for (const row of snap.sessions.filter((s) => s.agent === 'codex')) assert.equal(row.delegated, null);
+});
+
+test('routing: what delegation saved since the reset mark, and nothing while the ledger holds no run', (t) => {
+  const claudeDir = tmp(t);
+  const totals = {
+    week: 12.5, month: 12.5, total: 12.5049, spent: 6.3312, spentMissing: 0, since: NOW - 86_400_000,
+    pairs: [
+      { from: 'fable', to: 'opus', runs: 4, usd: 7.6049 }, { from: 'opus', to: 'sonnet', runs: 2, usd: 3.7 },
+      { from: 'fable', to: 'sonnet', runs: 1, usd: 0.8 }, { from: 'opus', to: 'haiku', runs: 1, usd: 0.3 }, { from: 'sonnet', to: 'haiku', runs: 1, usd: 0.1 },
+    ],
+  };
+  const seen = [];
+  const snap = collect(t, { claudeDir, ps: () => parsePs(''), routingOf: (o) => { seen.push(o); return totals; } });
+  assert.deepEqual(snap.routing, {
+    savedUsd: 12.5, spentUsd: 6.33, runs: 9, since: NOW - 86_400_000,
+    pairs: [
+      { from: 'fable', to: 'opus', runs: 4, usd: 7.6 }, { from: 'opus', to: 'sonnet', runs: 2, usd: 3.7 },
+      { from: 'fable', to: 'sonnet', runs: 1, usd: 0.8 }, { from: 'opus', to: 'haiku', runs: 1, usd: 0.3 },
+    ],
+  });
+  // The reader is told which folder and which moment the snapshot is of.
+  assert.equal(seen[0].now, NOW);
+  assert.equal(typeof seen[0].dataDir, 'string');
+  // No run in the ledger, a reader that throws, or no totals at all: null, never a zero.
+  assert.equal(routingSummary({ ...totals, total: 0, pairs: [] }), null);
+  assert.equal(routingSummary(null), null);
+  assert.equal(collect(t, { claudeDir, ps: () => parsePs(''), routingOf: () => { throw new Error('unreadable'); } }).routing, null);
+  // A loss is a negative saving and stays one. A reset that was never made is null.
+  assert.deepEqual(routingSummary({ total: -1.239, spent: 4, since: null, pairs: [{ from: 'sonnet', to: 'opus', runs: 1, usd: -1.239 }] }),
+    { savedUsd: -1.24, spentUsd: 4, runs: 1, since: null, pairs: [{ from: 'sonnet', to: 'opus', runs: 1, usd: -1.24 }] });
+  // The default reader looks only at the user data folder, so a snapshot of a test folder has none of this machine's figures.
+  assert.equal(collect(t, { claudeDir, ps: () => parsePs('') }).routing, null);
 });
 
 test('totals.costUsd sums the numeric row costs to the cent and is null when no row has one', (t) => {

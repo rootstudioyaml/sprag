@@ -30,6 +30,7 @@ import { borrowedWindow, liveCompactWindowFor, liveModelFor, liveWindowFor } fro
 import { canonicalModelId } from './compact-window.js';
 import { peekCached } from './session-cache.js';
 import { sessionCostAcross } from './claude-price.js';
+import { modelFamily } from './savings-ledger.js';
 import { labelForKey, windowLabel } from './window-labels.js';
 import { shortModelName } from './formatters/statusline.js';
 import { readCodexSnapshot, readCodexTailLines } from './codex/parser.js';
@@ -175,6 +176,53 @@ export function claudeUsage({ cache, transcript, sessionId, env, now }) {
   return { tokens, requests, costUsd };
 }
 
+/** Longest family name kept, so a gateway's opaque model id cannot take a tile's line. */
+const FAMILY_MAX = 14;
+
+/**
+ * The work a Claude session handed to subagents: how many runs, what they cost
+ * and which model families ran them, from the same parse cache claudeUsage
+ * reads. Every subagent the session started is counted, whether or not a
+ * routing rule sent it, which is what the statusline's "Subagents this session"
+ * counts too. The cost is part of the session's own `usage.costUsd`, not an
+ * addition to it.
+ *
+ * A run is one subagent transcript, so a run the parent resumed is still one.
+ * The cache keeps what the statusline has parsed, which can trail a run that
+ * has only just started.
+ *
+ * @returns {{ runs: number, costUsd: number|null, families: Array<{ family: string, runs: number }> }|null}
+ *   null when the session started none
+ */
+export function claudeDelegated({ cache, transcript, sessionId, env, now }) {
+  if (!cache?.entries || typeof transcript !== 'string' || typeof sessionId !== 'string') return null;
+  const subPrefix = join(dirname(transcript), sessionId) + sep;
+  const runs = [];
+  for (const key of Object.keys(cache.entries)) {
+    if (!key.startsWith(subPrefix)) continue;
+    const s = peekCached(cache, key);
+    // A transcript with no request is a run that never started working: it has no model to name and nothing to count.
+    if (s && s.totals && typeof s.totals === 'object' && s.requestCount > 0) runs.push(s);
+  }
+  if (!runs.length) return null;
+  const byFamily = new Map();
+  for (const r of runs) {
+    const name = modelFamily(r.model);
+    const family = name.length > FAMILY_MAX ? `${name.slice(0, FAMILY_MAX - 1)}…` : name;
+    byFamily.set(family, (byFamily.get(family) || 0) + 1);
+  }
+  const families = [...byFamily.entries()]
+    .map(([family, n]) => ({ family, runs: n }))
+    .sort((a, b) => b.runs - a.runs || a.family.localeCompare(b.family));
+  let costUsd = null;
+  try {
+    const cost = sessionCostAcross(runs, { env, now });
+    // Nothing priced means "unknown", not zero dollars.
+    if (!(cost.unpriced > 0 && !(cost.actual > 0)) && finite(cost.actual)) costUsd = cents(cost.actual);
+  } catch { costUsd = null; }
+  return { runs: runs.length, costUsd, families };
+}
+
 // A request can run a little past the auto-compact window before compaction
 // catches up. Beyond this the borrowed window does not describe the session.
 const BORROWED_COMPACT_SLACK = 1.05;
@@ -196,12 +244,14 @@ const BORROWED_COMPACT_SLACK = 1.05;
  * the session still fits in it: a session already past that window is plainly
  * not compacting there, so it is measured against the full window instead.
  *
+ * `delegated` is claudeDelegated's summary of the session's subagent runs.
+ *
  * @returns {{ model: string|null, modelName: string|null,
  *             context: { tokens: number, window: number|null, pct: number|null, borrowed?: true }|null,
- *             usage: object|null, compactions: number|null }}
+ *             usage: object|null, compactions: number|null, delegated: object|null }}
  */
 export function claudeSessionDetail({ sessionId, transcript, dataDir, cache, env, now }) {
-  const detail = { model: null, modelName: null, context: null, usage: null, compactions: null };
+  const detail = { model: null, modelName: null, context: null, usage: null, compactions: null, delegated: null };
   try {
     const ctxPath = join(dataDir, 'ctx-window.json');
     const tail = readTail(transcript);
@@ -226,6 +276,7 @@ export function claudeSessionDetail({ sessionId, transcript, dataDir, cache, env
       detail.context = { tokens, window, pct: window ? Math.round(tokens / window * 100) : null, ...(borrowed ? { borrowed: true } : {}) };
     }
     detail.usage = claudeUsage({ cache, transcript, sessionId, env, now });
+    detail.delegated = claudeDelegated({ cache, transcript, sessionId, env, now });
     const own = typeof transcript === 'string' ? peekCached(cache, transcript) : null;
     if (own) detail.compactions = own.compactions;
   } catch { /* keep whatever was read */ }
