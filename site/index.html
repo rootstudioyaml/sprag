@@ -458,6 +458,8 @@
   footer a:hover{color:var(--ink)}
   footer .wrap.biz{display:block;margin:16px auto 0;font-size:12px;line-height:1.7;overflow-wrap:anywhere}
   footer .wrap.biz[hidden]{display:none}
+  /* Inquiry buttons and the blocks that exist only to lead to them stay hidden until the team plan is announced. Remove the hidden attribute to bring them back. */
+  [data-inquiry][hidden],[data-inquiry-block][hidden]{display:none!important}
   footer .biz p+p{margin-top:4px}
   footer .biz a{text-decoration:underline;text-underline-offset:2px;text-decoration-color:var(--line3)}
   footer .biz a.strong{font-weight:700;color:var(--dim)}
@@ -1143,7 +1145,7 @@
         <div class="install"><code><span class="p">$</span> <span id="hero-install-command">npm i -g sprag-cli</span></code><button type="button" data-copy="hero-install-command"><span data-k="hero.copy">Copy</span></button></div>
         <a class="btn pri" href="#install" data-k="hero.cta">Install Sprag</a>
         <a class="btn link" href="#how" data-k="hero.how">How it works</a>
-        <a class="btn link" href="mailto:support@sprag.io?subject=Sprag%20Team" data-inquiry="general" data-k="hero.team">Ask about teams</a>
+        <a class="btn link" href="mailto:support@sprag.io?subject=Sprag%20Team" data-inquiry="general" hidden data-k="hero.team">Ask about teams</a>
       </div>
       <p class="copy-status sr-only" role="status" aria-live="polite"></p>
       <div class="hero-meta">
@@ -1709,7 +1711,7 @@ sprag harness check</pre><button class="icon-button" data-copy="claude-install-c
     <div class="actions">
       <a class="btn pri" href="#install" data-k="hero.cta">Install Sprag</a>
       <a class="btn link" href="https://github.com/rootstudioyaml/sprag" data-k="cta.gh">Star on GitHub</a>
-      <a class="btn link" href="mailto:support@sprag.io?subject=Sprag%20Team" data-inquiry="general" data-k="hero.team">Ask about teams</a>
+      <a class="btn link" href="mailto:support@sprag.io?subject=Sprag%20Team" data-inquiry="general" hidden data-k="hero.team">Ask about teams</a>
     </div>
   </div>
 </section>

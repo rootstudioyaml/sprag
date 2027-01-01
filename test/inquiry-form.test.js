@@ -120,6 +120,19 @@ test('home has two team inquiry buttons that keep their mailto fallback, with a 
   assert.match(home, /'hero\.team':'[^']+'/);
 });
 
+// The paid team plan is not advertised yet, so nothing on the site may open the inquiry form.
+// The buttons stay in the markup and carry `hidden`; `.btn` sets display, so each page needs the rule that lets `hidden` win.
+// To bring them back, remove `hidden` from every [data-inquiry] and [data-inquiry-block] element and drop this test.
+test('every inquiry button and its lead-in block is hidden on all three pages', () => {
+  for (const [name, html] of [['pricing', pricing], ['license', license], ['home', home]]) {
+    for (const x of anchors(html)) assert.match(x.tag, /\shidden[\s>]/, `${name}: ${x.tag}`);
+    for (const m of html.matchAll(/<[a-z]+\b[^>]*\bdata-inquiry-block\b[^>]*>/g)) assert.match(m[0], /\shidden[\s>]/, `${name}: ${m[0]}`);
+    assert.ok(html.includes('[data-inquiry][hidden],[data-inquiry-block][hidden]{display:none!important}'), `${name}: hide rule`);
+  }
+  // A call to get in touch with no button under it would still point at the paid plan.
+  assert.ok(!/get in touch\.<\/p>|문의해 주세요\.",/.test(license.split('\n').filter(l => l.includes('p.lede')).join('\n')), 'license lede');
+});
+
 test('the pages load the captcha wrapper before the form and skip inquiry buttons in the click conversion', () => {
   for (const html of [pricing, license, home]) {
     const cap = html.indexOf('<script src="/assets/sign-in-captcha.js" defer></script>');

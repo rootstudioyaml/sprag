@@ -129,6 +129,8 @@
   footer a:hover{color:var(--ink)}
   footer .wrap.biz{display:block;margin:16px auto 0;font-size:12px;line-height:1.7;overflow-wrap:anywhere}
   footer .wrap.biz[hidden]{display:none}
+  /* Inquiry buttons and the blocks that exist only to lead to them stay hidden until the team plan is announced. Remove the hidden attribute to bring them back. */
+  [data-inquiry][hidden],[data-inquiry-block][hidden]{display:none!important}
   footer .biz p+p{margin-top:4px}
   footer .biz a{text-decoration:underline;text-underline-offset:2px;text-decoration-color:var(--line3)}
   footer .biz a.strong{font-weight:700;color:var(--dim)}
@@ -233,9 +235,9 @@
     <div>
       <div class="eyebrow" data-k="p.eyebrow">License</div>
       <h1 data-k="p.h1">The Sprag CLI is open source, and free.</h1>
-      <p class="lede" data-k="p.lede">The CLI is released under Apache-2.0.<br />It runs on your machine, needs no account and sends nothing anywhere.<br />For the team features, get in touch.</p>
-      <div class="actions">
-        <a class="btn pri" href="mailto:support@sprag.io?subject=Sprag" data-inquiry="general" data-k="p.contact">Get in touch</a>
+      <p class="lede" data-k="p.lede">The CLI is released under Apache-2.0.<br />It runs on your machine, needs no account and sends nothing anywhere.</p>
+      <div class="actions" data-inquiry-block hidden>
+        <a class="btn pri" href="mailto:support@sprag.io?subject=Sprag" data-inquiry="general" hidden data-k="p.contact">Get in touch</a>
       </div>
     </div>
   </div>
@@ -373,7 +375,7 @@
   <div class="cta">
     <h2 data-k="p.cta">Questions, or want the team features for your organization?</h2>
     <div class="actions">
-      <a class="btn pri" href="mailto:support@sprag.io?subject=Sprag" data-inquiry="general" data-k="p.contact">Get in touch</a>
+      <a class="btn pri" href="mailto:support@sprag.io?subject=Sprag" data-inquiry="general" hidden data-k="p.contact">Get in touch</a>
       <a class="btn" href="/docs/team/" data-k="p.docs">Read the team guide</a>
     </div>
   </div>
@@ -418,7 +420,7 @@ const KO = {
 
  "p.eyebrow": "라이선스",
  "p.h1": "Sprag CLI는 오픈소스이고, 무료입니다",
- "p.lede": "CLI는 Apache-2.0으로 공개되어 있습니다.<br />내 PC에서 돌아가고, 계정이 필요 없으며, 어디로도 데이터를 보내지 않습니다.<br />팀 기능은 문의해 주세요.",
+ "p.lede": "CLI는 Apache-2.0으로 공개되어 있습니다.<br />내 PC에서 돌아가고, 계정이 필요 없으며, 어디로도 데이터를 보내지 않습니다.",
  "p.contact": "문의하기",
  "l.lic.h": "Apache License 2.0",
  "l.lic.scope": "Sprag CLI에 적용됩니다. 팀 기능은 이 라이선스에 포함되지 않습니다.",
