@@ -50,7 +50,7 @@ When more than one 🅷 warning is due, the chip names the highest in precedence
 
 **Verbose is the default.** New installs render verbose, so the verbose-only `✓6h ago` age above shows unless you opted out with `sprag mode compact` (`sprag mode verbose` turns it back on).
 
-Chips — `🚨 5H/7D NN%` (cap imminent) · `⚠ Ctx 500k+` (a single request actually exceeded 500k) · `⚠ Cache miss` · `⚠ Input spike` · `⚠ Output heavy` · `⚠ Call surge` · `⚠ Rebuild churn` · `⚠ 5m TTL`. When both windows cross 90% at once, the sooner-resetting one is promoted to 🚨 and the other stays visible as a red segment (v2.16.0+).
+Chips — `🚨 5H/7D NN%` (cap imminent) · `⚠ Ctx 500k+` (this session's context is over 500k) · `⚠ Cache miss` · `⚠ Input spike` · `⚠ Output heavy` · `⚠ Call surge` · `⚠ Rebuild churn` · `⚠ 5m TTL`. When both windows cross 90% at once, the sooner-resetting one is promoted to 🚨 and the other stays visible as a red segment (v2.16.0+).
 
 ### When a chip appears
 

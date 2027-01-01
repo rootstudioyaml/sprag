@@ -546,13 +546,15 @@ export const CAP_TIPS = {
  * Kept short and English-only — these ride along on a single-line statusline
  * shown to a global audience.
  */
+export const CONTEXT_CHIP = '⚠ Ctx 500k+';
+
 export function chipForIssues(issues, contextWindow) {
   // Fires on *actual usage* (a real request carried more than
   // CONTEXT_WARN_TOKENS), not on the model merely supporting 1M. The old 200k
   // line fired on a brand-new session — system prompt plus a couple of file
   // reads already clears it — so it warned constantly and told nobody
   // anything. 500k is where the per-turn re-billing is worth interrupting for.
-  if (contextWindow?.overWarn) return '⚠ Ctx 500k+';
+  if (contextWindow?.overWarn) return CONTEXT_CHIP;
   const codes = issues.map((i) => i.code);
   if (codes.includes('LARGE_INPUT_PER_REQUEST')) return '⚠ Input spike';
   if (codes.includes('BUCKET_5M_DOMINANT') || codes.includes('BUCKET_5M_DOMINANT_GATEWAY')) return '⚠ 5m TTL';
@@ -561,4 +563,40 @@ export function chipForIssues(issues, contextWindow) {
   if (codes.includes('HIGH_OUTPUT_RATIO')) return '⚠ Output heavy';
   if (codes.includes('HIGH_REQUEST_COUNT')) return '⚠ Call surge';
   return null;
+}
+
+/**
+ * The issues a statusline holds against the session it is drawn for.
+ *
+ * A request large by size alone is dropped: the line knows this session's real
+ * context from its payload and warns about that with the context chip. Kept,
+ * the 250k size test would light `⚠ Input spike` on every session past a
+ * quarter of a 1M window, the always-on warning the 500k line was raised to
+ * end. A session far above its own baseline (`byRatio`) still counts.
+ */
+export function sessionIssues(issues) {
+  return issues.filter((i) => i.code !== 'LARGE_INPUT_PER_REQUEST' || i.byRatio === true);
+}
+
+/**
+ * The warning chip one session's statusline shows.
+ *
+ * `machineChip` comes from an analysis of every session on the machine: the
+ * largest request of the last 24 hours decides the context chip. That scope
+ * suits the history log. It does not suit a statusline, which prints the chip
+ * beside this session's own context gauge: one session past 500k lit
+ * `⚠ Ctx 500k+` in every other session for a day, next to a gauge reading 14%,
+ * with advice (`/compact`) those sessions had no use for.
+ *
+ * With a live token count the context chip follows this session alone. Under
+ * the line the chip is `sessionChip`, picked from sessionIssues(). Without a
+ * live count (no payload, or an older Claude Code) the machine-wide pick
+ * stands.
+ *
+ * @param {{ machineChip: string|null, sessionChip?: string|null, liveTokens?: number|null, warnTokens: number }} o
+ * @returns {string|null}
+ */
+export function chipForSession({ machineChip, sessionChip = null, liveTokens = null, warnTokens }) {
+  if (typeof liveTokens !== 'number' || !Number.isFinite(liveTokens)) return machineChip;
+  return liveTokens > warnTokens ? CONTEXT_CHIP : sessionChip;
 }

@@ -54,11 +54,12 @@ import {
   summary,
   detectSpikes,
   detectContextWindow,
+  CONTEXT_WARN_TOKENS,
   sessionMetrics,
   diagnoseSession,
 } from '../src/stats.js';
 import { sessionCostAcross } from '../src/claude-price.js';
-import { chipForIssues } from '../src/advice.js';
+import { chipForIssues, chipForSession, sessionIssues } from '../src/advice.js';
 import { debug } from '../src/debug.js';
 import { createArgs } from '../src/cli-args.js';
 import { readUpdateChip } from '../src/update-notice.js';
@@ -983,26 +984,36 @@ async function main() {
   let spikeChip = null;
   let chipDetail = null;
   if (format === 'statusline') {
+    // What the most recent session's spike earns, whether or not the context
+    // warning outranks it. `issueChip` is the machine-wide pick the history log
+    // records; `sessionChip` is what a line with a live context count shows
+    // under the 500k line (see chipForSession).
+    let issueChip = null;
+    let sessionChip = null;
+    let issueDetail = null;
+    const recentSession = sessions
+      .slice()
+      .sort((a, b) => (b.endTime?.getTime() || 0) - (a.endTime?.getTime() || 0))[0];
+    const recentIsSpiking = recentSession && spikeReport.spikes.some(
+      (sp) => sp.metrics.sessionId === recentSession.sessionId,
+    );
+    if (recentIsSpiking) {
+      const m = sessionMetrics(recentSession);
+      const issues = diagnoseSession(m, spikeReport.baseline);
+      issueChip = chipForIssues(issues, null);
+      sessionChip = chipForIssues(sessionIssues(issues), null);
+      const titles = issues
+        .map((i) => i.code)
+        .slice(0, 2)
+        .join(', ');
+      issueDetail = `session ${recentSession.sessionId?.slice(0, 8) || ''}: ${titles}`;
+    }
     if (contextWindow.overWarn) {
       spikeChip = chipForIssues([], contextWindow);
       chipDetail = `Single-request context exceeded 500k (max ${Math.round(contextWindow.maxContext / 1000)}k tokens)`;
     } else {
-      const recentSession = sessions
-        .slice()
-        .sort((a, b) => (b.endTime?.getTime() || 0) - (a.endTime?.getTime() || 0))[0];
-      const recentIsSpiking = recentSession && spikeReport.spikes.some(
-        (sp) => sp.metrics.sessionId === recentSession.sessionId,
-      );
-      if (recentIsSpiking) {
-        const m = sessionMetrics(recentSession);
-        const issues = diagnoseSession(m, spikeReport.baseline);
-        spikeChip = chipForIssues(issues, contextWindow);
-        const titles = issues
-          .map((i) => i.code)
-          .slice(0, 2)
-          .join(', ');
-        chipDetail = `session ${recentSession.sessionId?.slice(0, 8) || ''}: ${titles}`;
-      }
+      spikeChip = issueChip;
+      chipDetail = issueDetail;
     }
     // Persist transitions to ~/.config/claude-token-saver/history/YYYY-MM-DD.md
     // so `sprag history` and the auto-skill can replay them.
@@ -1017,6 +1028,16 @@ async function main() {
     } catch (e) {
       debug('history:record', e); // never let history break the statusline render
     }
+    // History above keeps the machine-wide chip: every session's render writes
+    // the same one slot, and a per-session chip would log a warning and its
+    // resolution each time two sessions disagreed. The line itself shows what
+    // is true of this session.
+    spikeChip = chipForSession({
+      machineChip: spikeChip,
+      sessionChip,
+      liveTokens: ctxLive?.tokens ?? null,
+      warnTokens: CONTEXT_WARN_TOKENS,
+    });
   }
 
   // Last API activity feeds the statusline TTL countdown.

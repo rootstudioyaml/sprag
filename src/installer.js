@@ -278,7 +278,7 @@ honor that for the rest of the turn without changing the saved setting.
    | ------------------ | ----------------------------------------------------- |
    | \`🚨 5H NN%\`       | 5-hour rate-limit window at NN% (>=90%). Cap is imminent. |
    | \`🚨 7D NN%\`       | 7-day rate-limit window at NN% (>=90%). Pace yourself.   |
-   | \`⚠ Ctx 500k+\`     | A single recent request carried more than 500k input tokens. |
+   | \`⚠ Ctx 500k+\`     | This session's context holds more than 500k input tokens. |
    | \`⚠ Input spike\`   | One request consumed >250k or >3× the recent p95.     |
    | \`⚠ Cache miss\`    | Cache hit rate dropped below ~70%.                    |
    | \`⚠ 5m TTL\`        | Most cache writes are 5-min ephemeral (Pro plan default). |

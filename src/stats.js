@@ -230,13 +230,18 @@ export function diagnoseSession(metrics, baseline) {
 
   const b = baseline?.enough ? baseline : null;
 
-  if (metrics.maxContextPerRequest > 250_000 ||
-      (b && b.medianAvgInputPerReq > 0 && metrics.avgInputPerReq > b.medianAvgInputPerReq * 8)) {
+  // Which of the two tests it met travels with the issue. One request over
+  // 250k is ordinary on a 1M window; a statusline leaves that case to its
+  // context chip and keeps the warning for a session far above its own
+  // baseline (see sessionIssues in advice.js).
+  const inputByRatio = Boolean(b && b.medianAvgInputPerReq > 0 && metrics.avgInputPerReq > b.medianAvgInputPerReq * 8);
+  if (metrics.maxContextPerRequest > 250_000 || inputByRatio) {
     issues.push({
       code: 'LARGE_INPUT_PER_REQUEST',
       avgInputPerReq: metrics.avgInputPerReq,
       maxContextPerRequest: metrics.maxContextPerRequest,
       baseline: b?.medianAvgInputPerReq,
+      byRatio: inputByRatio,
     });
   }
 
