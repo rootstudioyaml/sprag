@@ -190,6 +190,41 @@ test('the runner speed is a pure function with its own self-test, and the old cu
   assert.ok(!src.includes('(100 - load) / 60'), 'the old curve skips poses near full load');
 });
 
+// Under a light load the gallop was played slowly, and its two flight poses each hung in the air for a fifth of a second.
+// The runner has three gaits now (rest, walk, run) with a walk cycle of its own, it lies down at rest, and a resting
+// runner blinks and dozes off. The standing pose it used to rest in is gone with its name.
+test('the runner walks under a light load, lies down at rest and shuts its eyes', () => {
+  const src = readFileSync(BAR_SOURCE, 'utf8');
+  assert.match(src, /enum Gait \{ case rest, walk, run \}/, 'three gaits');
+  assert.ok(src.includes('func walkKey('), 'the walk has its own poses');
+  assert.ok(src.includes('func restEyesShut('), 'when a resting runner blinks and naps is a pure function');
+  assert.ok(!src.includes('STAND2'), 'the standing rest pose was replaced by lying down');
+  // Every drawing function takes the gait: one still taking `idle: Bool` would draw the run for a walk.
+  for (const fn of ['drawRunner', 'penguin', 'flyer', 'frog', 'biped', 'ghost']) {
+    const decl = src.match(new RegExp(`func ${fn}\\(([^)]*)\\)`));
+    assert.ok(decl, `func ${fn} is in the source`);
+    assert.match(decl[1], /gait: Gait/, `${fn} draws by gait`);
+    assert.doesNotMatch(decl[1], /idle: Bool/, `${fn} no longer takes idle`);
+  }
+});
+
+// What a motion review found in the first walk, pinned so a later edit does not bring it back: a duck that lifted the foot
+// going backwards, two shut eyes that read as one bar, and a gait that changed every second under a swinging load.
+test('the runner keeps what the motion review fixed', () => {
+  const src = readFileSync(BAR_SOURCE, 'utf8');
+  const fn = (name) => {
+    const at = src.indexOf(`func ${name}(`);
+    assert.ok(at > 0, `func ${name} is in the source`);
+    return src.slice(at, src.indexOf('\n}\n', at));
+  };
+  assert.ok(fn('biped').includes('max(0, cos(ph + CGFloat(k) * .pi))'), 'the foot in the air is the one swinging forward');
+  assert.ok(!fn('biped').includes('max(0, -cos('), 'not the one going back');
+  assert.ok(fn('penguin').includes('(i == 0 ? -1 : 1) * sin(ph)'), 'the penguin lifts the foot it does not lean on');
+  assert.ok(fn('shutEye').includes('.butt'), 'a shut eye ends square, so two of them stay two');
+  assert.match(src, /let GAIT_HOLD = \d/, 'a gait lasts a minimum time');
+  assert.match(src, /now - gaitAt >= GAIT_HOLD/, 'and the pace waits that long before changing it again');
+});
+
 // A picture that runs in the menu bar all day has to stop for a user who turned on Reduce Motion in the system settings.
 test('the runner follows the Reduce Motion setting', () => {
   assert.ok(readFileSync(BAR_SOURCE, 'utf8').includes('accessibilityDisplayShouldReduceMotion'));
@@ -284,6 +319,97 @@ test('the dashboard shows the opening of a session reply on the tile and in the 
   assert.match(helper[1], /let asked = d\?\.prompt\?\.at, let said = r\.at, said < asked \{ return nil \}/, 'a reply from before the newest request is left out');
   const uses = src.split('replyLine(s.detail)').length - 1;
   assert.ok(uses >= 3, `the tile, the live row and the idle row each read it (found ${uses})`);
+});
+
+// The app showed what subagents run but never what delegation achieved, while the statusline led with "Routing saved". The CLI
+// now sends both: `routing` on the snapshot and `delegated` on each session, null when there is nothing. They decode as
+// optionals: a required key would fail the whole snapshot of an older CLI, and the dashboard would show no session at all.
+test('the Swift Session decodes delegated and Snapshot decodes routing as optionals', () => {
+  const src = readFileSync(BAR_SOURCE, 'utf8');
+  const session = src.match(/struct Session: Decodable[^{]*\{([\s\S]*?)\n\}/);
+  assert.ok(session, 'struct Session is in the source');
+  assert.match(session[1], /\blet delegated: Delegated\?/, 'Session must carry delegated: Delegated?');
+  const snapshot = src.match(/struct Snapshot: Decodable \{([^\n]*)\}/);
+  assert.ok(snapshot, 'struct Snapshot is in the source');
+  assert.match(snapshot[1], /\blet routing: RoutingSum\?/, 'Snapshot must carry routing: RoutingSum?');
+  // The CLI sends null for a cost it has no price for and for figures that were never reset.
+  assert.match(src, /struct Delegated: Decodable \{ let runs: Int; let costUsd: Double\?; let families: \[Family\]\? \}/);
+  assert.match(src, /struct RoutingSum: Decodable \{ let savedUsd: Double; let spentUsd: Double\?; let runs: Int; let since: Double\?; let pairs: \[RoutePair\]\? \}/);
+});
+
+// A session whose subagents alone were running read "입력 대기" on its tile, beside a green dot, and "작업 중" in the panel.
+// One function names the state now. Each view that decides for itself can disagree again, so stateMark has one caller.
+test('every view takes the state of a session from stateWords', () => {
+  const src = readFileSync(BAR_SOURCE, 'utf8');
+  assert.ok(src.includes('func stateWords('), 'the state words are one function');
+  assert.equal(src.split('stateMark(s)').length - 1, 1, 'only stateWords reads stateMark');
+  assert.ok(src.split('stateWords(s, ').length - 1 >= 5, 'the tiles, the panel rows and both lists read it');
+});
+
+// The panel's title counted each session's own phase and the dashboard counted a session as working while one it started
+// works, so the same snapshot read one fewer working session in the panel. One function on the model counts for both, and
+// every view that draws a main session takes its phase and the number of started sessions at work from one call.
+test('the panel title and the dashboard band count sessions with the same function', () => {
+  const src = readFileSync(BAR_SOURCE, 'utf8');
+  assert.equal(src.split('func counts(').length - 1, 1, 'one counting function');
+  for (const name of ['sessionsTitle', 'sessionsTile', 'miniHeader']) {
+    const body = src.match(new RegExp(`func ${name}\\(([\\s\\S]*?)\\n {4}\\}`));
+    assert.ok(body, `func ${name} is in the source`);
+    assert.ok(body[1].includes('model.counts(snap)'), `${name} reads the shared count`);
+    assert.ok(!body[1].includes('model.phase('), `${name} does not judge a phase itself`);
+  }
+  assert.match(src, /func stateWords\(_ s: Session, _ phase: Phase, started: Int = 0\)/, 'the words know about started sessions');
+  // Resting itself, a main session is what the sessions it started are: working while one works, else waiting for the
+  // user while one waits for an answer. Counting a waiting one as working put "started sessions working" over "0 working".
+  assert.match(src, /theirs\.contains\(\.active\) \? \.active : theirs\.contains\(\.needsUser\) \? \.needsUser : \.idle/, 'a started session that waits makes its parent wait');
+  assert.ok(src.includes('subs.filter { phase($0) == .active }.count'), 'only started sessions at work count as started work');
+  assert.ok(src.includes('"띄운 세션 확인 대기"'), 'and the words say whose wait it is');
+  assert.match(src, /SessionRow\(s: s[^\n]*phase: model\.shown\(s\)\.phase, started: model\.shown\(s\)\.started/, 'a panel row counts started sessions');
+  assert.match(src, /use: model\.usage\[s\.pid\], phase: model\.shown\(s\)\.phase, started: model\.shown\(s\)\.started/, 'a tile counts started sessions');
+});
+
+// On the light surface the warning yellow came to 1.58:1 as text, and on the dark one the critical red to 2.99:1: the words
+// that warn were the hardest to read. Words and symbols take an ink of their own; bars keep the fill colours.
+test('warning words and symbols have their own ink colours', () => {
+  const src = readFileSync(BAR_SOURCE, 'utf8');
+  const pal = src.match(/struct Pal \{([\s\S]*?)\n\}/);
+  assert.ok(pal, 'struct Pal is in the source');
+  assert.match(pal[1], /var warnInk: Color \{/);
+  assert.match(pal[1], /var critInk: Color \{/);
+  assert.ok(src.includes('func ink(_ c: Color, _ pal: Pal) -> Color'), 'one function maps a fill colour to its ink');
+  const mark = src.match(/func compactionMark\(([\s\S]*?)\n {4}\}/);
+  assert.ok(mark && mark[1].includes('ink(tone, pal)'), 'the compaction count is written in ink');
+});
+
+// Claude Code runs a command as `zsh -c "source <snapshot> ... && eval '<command>'"`. Taking the last path part of that
+// argument as a script's name showed the program as "zsh null || true && \builtin setop". --selftest-account checks the names.
+test('a process is named from its arguments by a pure function that the accounting self-test covers', () => {
+  const src = readFileSync(BAR_SOURCE, 'utf8');
+  assert.ok(src.includes('func commandTitle('), 'the name of a command is a pure function');
+  const selftest = src.match(/func accountingTest\(\) \{([\s\S]*?)\n\}/);
+  assert.ok(selftest, 'func accountingTest is in the source');
+  assert.ok(selftest[1].includes('commandTitle('), 'the self-test checks it');
+});
+
+// A new row began as soon as the last one was short of cells, and its empty cells stayed empty: in the two-cell window half
+// the row was blank beside a project of one session. A group goes in the first row with room now.
+test('the project groups fill the first row with room instead of only the last one', () => {
+  const src = readFileSync(BAR_SOURCE, 'utf8');
+  const body = src.match(/func groupsView\(([\s\S]*?)\n {4}\}/);
+  assert.ok(body, 'func groupsView is in the source');
+  assert.ok(!body[1].includes('if used + span > cols { rows.append([]); used = 0 }'), 'only the last row is filled');
+  assert.ok(body[1].includes('used.firstIndex(where: { $0 + span <= cols })'), 'the first row with enough cells is looked for');
+});
+
+// Four bars in the agent's orange made every tile look like a warning, and the one bar that can warn, the context's, did not
+// stand out. CPU, memory and GPU are drawn in a neutral grey.
+test('only the context bar of a session tile has a colour', () => {
+  const src = readFileSync(BAR_SOURCE, 'utf8');
+  const body = src.match(/struct SessionTile: View \{([\s\S]*?)\n\}/);
+  assert.ok(body, 'struct SessionTile is in the source');
+  assert.ok(!body[1].includes('fill: tint'), 'no bar is filled with the agent colour');
+  const fills = [...body[1].matchAll(/Meter\([^\n]*?fill: ([\w.]+)/g)].map((m) => m[1]).sort();
+  assert.deepEqual(fills, ['pal.neutral', 'sv.color'], 'one neutral bar for the resources and one that follows the context');
 });
 
 test('barPaths puts the binary under the build id and the state files in the data directory', () => {

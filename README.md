@@ -111,13 +111,13 @@ Using Codex? See [Codex](#codex) below.
 
 ## Sprag Bar: every session in the macOS menu bar
 
-On a Mac, sprag also puts an animal in the menu bar. It runs faster the busier the whole machine is, with the machine's CPU figure beside it. Click it to see every running Claude Code and Codex session: the model and effort, what it is doing now, context use, cost, CPU and memory, and the 5-hour and weekly limits of each account.
+On a Mac, sprag also puts an animal in the menu bar. It lies down while the machine has nothing to do, walks under a light load and runs faster the busier the whole machine gets, with the machine's CPU figure beside it. Click it to see every running Claude Code and Codex session: the model and effort, what it is doing now, context use, cost, CPU and memory, and the 5-hour and weekly limits of each account.
 
-<img src="https://raw.githubusercontent.com/rootstudioyaml/sprag/main/docs/sprag-bar-panel.png" width="400" alt="The Sprag Bar panel: five sessions, three working and two waiting for input. Each row shows Claude or Codex, the task, the model and effort, how long it has been in that state, CPU, memory, context use and cost.">
+<img src="https://raw.githubusercontent.com/rootstudioyaml/sprag/main/docs/sprag-bar-panel.png" width="400" alt="The Sprag Bar panel: five sessions, two working, one waiting for a confirmation and two waiting for input. Each row shows Claude or Codex, the task, the model and effort, how long it has been in that state, CPU, memory, context use and cost. Under the sessions, what delegation has saved, by model switch.">
 
-The dashboard window groups the sessions by project and shows what each one is running, from the tool call to the subagent it handed work to. The jump button on a tile brings that session's Terminal.app or iTerm2 tab to the front. The window has three sizes (⌘1, ⌘2, ⌘3), and processes left behind by sessions that have ended can be stopped from a checklist.
+The dashboard window groups the sessions by project and shows what each one is running, from the tool call to the subagent it handed work to. Each tile counts the tasks that session has delegated, and the band at the top carries what delegation has saved. The jump button on a tile brings that session's Terminal.app or iTerm2 tab to the front. The window has three sizes (⌘1, ⌘2, ⌘3), and processes left behind by sessions that have ended can be stopped from a checklist.
 
-<img src="https://raw.githubusercontent.com/rootstudioyaml/sprag/main/docs/sprag-bar-dashboard.png" width="760" alt="The Sprag Bar dashboard at its middle size: session tiles grouped by project, each with its state, model, context, CPU, memory, GPU, cost and the step it is on, such as a subagent running the tests or npm test.">
+<img src="https://raw.githubusercontent.com/rootstudioyaml/sprag/main/docs/sprag-bar-dashboard.png" width="760" alt="The Sprag Bar dashboard at its middle size: session tiles grouped by project, each with its state, model, context, CPU, memory, GPU, cost, the tasks it has delegated and the step it is on, such as a subagent running the tests with its model, or make migrate-copy. The band at the top ends with what delegation has saved.">
 
 The app is not shipped as a binary. Sprag compiles its Swift source on your Mac when a session starts, once per release that changes it, so it needs the Xcode command line tools. `sprag bar off` turns it off, `sprag bar on` brings it back, and `sprag bar status` says why it is not showing. On a team, the animal is your [Sprag Town](#teams) grade for the month.
 

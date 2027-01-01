@@ -1,9 +1,11 @@
 // Sprag Bar: the menu bar app that `sprag` starts on macOS.
 //
-// A runner in the menu bar runs faster the higher the whole machine's CPU load is. A click opens a panel with every
-// Claude Code and Codex session, the machine's CPU, memory and GPU split by who is using them, account limits, settings and
-// rules. The dashboard window has three sizes: wide shows a band of machine figures, every session's tile, what is running now
-// and the trends; middle the band and the tiles; narrow only the session list. The window's width picks the size.
+// A runner in the menu bar moves with the whole machine's CPU load: it lies down when there is nothing to do, walks
+// under a light load and runs faster the higher the load climbs. A click opens a panel with every
+// Claude Code and Codex session, what delegation saved, the machine's CPU, memory and GPU split by who is using them, account
+// limits, settings and rules. The dashboard window has three sizes: wide shows a band (machine figures, limits, cost, what
+// delegation saved, ranking), every session's tile, what is running now and the trends; middle the band and the tiles; narrow
+// only the session list. The window's width picks the size.
 //
 // Session data comes from `sprag bar --json` (one child at a time, never overlapping). Machine totals, each process's CPU
 // time and memory footprint, and GPU time per process come from the kernel and the I/O registry. A setting is changed by
@@ -39,21 +41,50 @@ struct ProcItem: Decodable { let pid: Int; let name: String; let cpuPct: Double?
 /** endedAgents: subagents that ended in the last minute, for their final report. Optional, like agents, so an older CLI's snapshot still decodes. */
 struct Detail: Decodable { let prompt: DetailText?; let reply: DetailText?; let recent: [ToolCall]?; let procs: [ProcItem]?; let agents: [AgentRun]?; let endedAgents: [AgentRun]? }
 /** One running subagent of a session, from `detail.agents`. Every field but the id is optional so a field the CLI drops still decodes. */
+let RUN_EFFORTS: Set<String> = ["low", "medium", "high", "xhigh", "max"]
+/**
+ * A subagent's task with the "[model · effort]" tag split off its front. sprag's delegation rules ask the delegating model
+ * to start the task that way, and on one line the tag took the room the task itself needed. A bracket that is long, empty,
+ * or all there is stays part of the task: it is something else ("[WIP] ...", "[see the ticket for details] ...").
+ */
+func splitRunTag(_ text: String) -> (tag: String?, rest: String) {
+    guard text.hasPrefix("["), let end = text.firstIndex(of: "]") else { return (nil, text) }
+    let tag = text[text.index(after: text.startIndex)..<end].trimmingCharacters(in: .whitespaces)
+    let rest = text[text.index(after: end)...].trimmingCharacters(in: .whitespaces)
+    let words = tag.lowercased().split(whereSeparator: { !$0.isLetter && !$0.isNumber && $0 != "." && $0 != "-" }).map(String.init)
+    // Only a tag that names an effort is one of ours: the last word is low, medium, high, xhigh or max.
+    guard !rest.isEmpty, tag.count <= 28, let last = words.last, RUN_EFFORTS.contains(last) else { return (nil, text) }
+    return (tag, rest)
+}
 struct AgentRun: Decodable, Identifiable {
     let id: String; let type: String?; let description: String?; let model: String?; let modelName: String?
     let startedAt: Double?; let lastAt: Double?; let prompt: DetailText?; let reply: DetailText?; let recent: [ToolCall]?
     let resumedAt: Double?  // when the parent sent it a follow-up message; then prompt is that message. Nil for a run on its first order
     /** What its elapsed time counts from: a resumed run counts from the resume, since the time before it was the parent's. */
     var since: Double? { resumedAt ?? startedAt }
-    /** What a line calls the subagent: the task it was given, else its kind, else just that it is one. */
+    /** What a line calls the subagent: the task it was given (without the model tag in front of it), else its kind, else just that it is one. */
     var label: String {
-        if let d = description, !d.isEmpty { return d }
+        if let d = description, !d.isEmpty { return splitRunTag(d).rest }
         if let t = type, !t.isEmpty { return t }
         return "서브에이전트"
+    }
+    /**
+     * Which model does the work, for the end of a line: the model it runs on, with the effort when its task began with a
+     * "[model · effort]" tag. Nil when neither is known.
+     */
+    var tag: String? {
+        let words = (description.flatMap { splitRunTag($0).tag } ?? "").split(whereSeparator: { !$0.isLetter && !$0.isNumber && $0 != "." && $0 != "-" }).map(String.init)
+        let effort = words.last.flatMap { RUN_EFFORTS.contains($0.lowercased()) ? $0.lowercased() : nil }
+        let name = modelName ?? words.first.flatMap { $0 == effort ? nil : $0 }
+        let parts = [name ?? "", effort ?? ""].filter { !$0.isEmpty }
+        return parts.isEmpty ? nil : parts.joined(separator: " ")
     }
     /** The tool call it is waiting on, if any: the first one still in flight, which is the one running (see inFlight). */
     var pending: ToolCall? { inFlight(recent).first }
 }
+/** What a session handed to its subagents: runs, their cost (part of the session's own cost) and the model families that ran them. */
+struct Family: Decodable { let family: String; let runs: Int }
+struct Delegated: Decodable { let runs: Int; let costUsd: Double?; let families: [Family]? }
 struct Session: Decodable, Identifiable {
     let cwd: String?; let detail: Detail?
     let agent: String; let pid: Int; let name: String?; let project: String?; let sessionId: String?
@@ -63,6 +94,7 @@ struct Session: Decodable, Identifiable {
     let compactions: Int?   // times the conversation was compacted; optional so a snapshot from an older sprag still decodes
     let title: String?      // what the session is about (rename, last prompt, topic); optional so a snapshot from an older sprag still decodes
     let waitingFor: String? // why it waits for the user, in Claude Code's words ("dialog open"); optional so a snapshot from an older sprag still decodes
+    let delegated: Delegated?   // nil when it handed nothing over; optional so a snapshot from an older sprag still decodes
     var id: Int { pid }
     /** What a row calls the session: its title, else Claude Code's own name, which is often the folder plus a number. */
     var label: String { if let t = title, !t.isEmpty { return t }; return name ?? agent }
@@ -89,7 +121,10 @@ struct Standing: Decodable { let grade: String; let emoji: String; let name: Str
 struct Act: Decodable { let label: String?; let commands: [String]? }
 struct Advice: Decodable, Identifiable { let code: String; let title: String?; let explain: String?; let tip: String?; let actions: [Act]?; var id: String { code } }
 struct Warn: Decodable, Identifiable { let kind: String; let chip: String; let level: String; let since: Double?; let detail: String?; let resetsAt: Double?; let advice: [Advice]?; var id: String { chip } }
-struct Snapshot: Decodable { let at: Double; let resources: Bool; let animal: Animal?; let totals: Totals; let sessions: [Session]; let cores: Int?; let usage: UsageTop?; let warnings: [Warn]?; let standing: Standing? }
+/** What delegation saved since the routing figures were last reset (`since`, nil for all time). savedUsd is net and can be negative. */
+struct RoutePair: Decodable, Identifiable { let from: String; let to: String; let runs: Int; let usd: Double; var id: String { "\(from)>\(to)" } }
+struct RoutingSum: Decodable { let savedUsd: Double; let spentUsd: Double?; let runs: Int; let since: Double?; let pairs: [RoutePair]? }
+struct Snapshot: Decodable { let at: Double; let resources: Bool; let animal: Animal?; let totals: Totals; let sessions: [Session]; let cores: Int?; let usage: UsageTop?; let warnings: [Warn]?; let standing: Standing?; let routing: RoutingSum? }
 struct Sample { var sysCpu = 0.0, claudeCpu = 0.0, codexCpu = 0.0, sysMem = 0.0, claudeMem = 0.0, codexMem = 0.0, gpu = 0.0, at = 0.0, cost = 0.0, claudeGpu = 0.0, codexGpu = 0.0, leftCpu = 0.0, leftMem = 0.0
     // CPU and GPU use are differences between two readings. The first sample after the start has none: its zeros, and the
     // CLI's figures standing in for CPU, are not measurements, so the trend lines leave those points out.
@@ -292,6 +327,58 @@ func builtinTool(exe: String, argv0: String) -> String? {
     // A versioned install (`.../versions/2.1.0`) runs Claude Code itself as argv[0] "claude": that is no built-in.
     return isClaude && !a.isEmpty && a != e && a != "claude" ? a : nil
 }
+let SHELLS: Set<String> = ["sh", "bash", "zsh", "dash", "fish"]
+/** Words a shell line starts with that prepare the command and are not it. */
+let SETUP_WORDS: Set<String> = ["source", ".", "cd", "export", "set", "setopt", "unsetopt", "\\builtin", "builtin", "true", ":", "exec"]
+/** The script a shell was given with -c (also -lc, -ic), nil when it runs a file or a prompt. Options may stand between -c and the script. */
+func inlineScript(_ argv: [String]) -> String? {
+    guard let first = argv.first, SHELLS.contains((first as NSString).lastPathComponent) else { return nil }
+    var found = false, skip = false
+    for a in argv.dropFirst() {
+        if skip { skip = false; continue }
+        if a.hasPrefix("-") {
+            if !a.hasPrefix("--") { if a.contains("c") { found = true }; skip = a.hasSuffix("o") }   // -o takes a name: `bash -o pipefail -c ...`
+            continue
+        }
+        return found ? a : nil   // a first plain word before any -c is a script file, and a later -c is that script's own
+    }
+    return nil
+}
+/**
+ * The program and its first argument in a shell line: "npm test" out of `cd /home/me/app && CI=1 npm test`. Claude Code wraps
+ * every command as `source <snapshot> ... && eval '<command>' ...`, so the quoted part of an eval is the line that counts.
+ * nil when nothing but preparation is left, as when the line was cut before its eval.
+ */
+func scriptTitle(_ script: String) -> String? {
+    var line = script
+    for q in ["'", "\""] { if let r = line.range(of: "eval " + q) { line = String(line[r.upperBound...].prefix { String($0) != q }); break } }
+    for sep in ["&&", "||", ";", "|"] { line = line.replacingOccurrences(of: sep, with: "\n") }
+    for piece in line.split(separator: "\n") {
+        let words = piece.split(whereSeparator: { $0.isWhitespace }).map(String.init).drop { w in
+            w.range(of: "^[A-Za-z_][A-Za-z0-9_]*=", options: .regularExpression) != nil
+        }
+        guard let program = words.first, !SETUP_WORDS.contains(program) else { continue }
+        // A redirection ends the arguments: its file name says nothing about what runs.
+        let args = words.dropFirst().prefix { !$0.contains(">") && !$0.contains("<") }
+        let name = (program as NSString).lastPathComponent
+        let plain = args.filter { !$0.hasPrefix("-") && !$0.contains("=") }
+        guard let arg = plain.first else { return name }
+        // `npm run build`, `docker exec web`: the word after "run" or "exec" is the task, and the two alone named none.
+        if (arg == "run" || arg == "exec") && plain.count > 1 { return "\(name) \(arg) \((plain[1] as NSString).lastPathComponent)" }
+        return "\(name) \((arg as NSString).lastPathComponent)"
+    }
+    return nil
+}
+/** What a process is running, from its arguments: the program and its script, never the options. nil when argv says nothing more than the program. */
+func commandTitle(_ argv: [String]) -> String? {
+    guard let first = argv.first else { return nil }
+    // A shell's -c script is a whole command line. Taking its last path part as a script's name gave "zsh null || true && ...".
+    if let script = inlineScript(argv) { return scriptTitle(script) ?? (first as NSString).lastPathComponent }
+    let words = first.split(separator: " ")
+    if words.count > 1 { return words.prefix(4).joined(separator: " ") }
+    guard let script = argv.dropFirst().first(where: { !$0.hasPrefix("-") && !$0.contains("=") }) else { return nil }
+    return "\((first as NSString).lastPathComponent) \((script as NSString).lastPathComponent)"
+}
 /**
  * The Claude session that started a process. Claude Code puts its session id and its own pid in the environment of every
  * child, and a child that was detached keeps them. Only those two values are read; nothing else of the environment is kept.
@@ -310,7 +397,8 @@ func claudeOrigin(_ pid: Int32) -> Origin {
     while left > 0 && i < size {
         let at = i
         while i < size && ARGBUF[i] != 0 { i += 1 }
-        if argv.count < 4 { argv.append(String(decoding: ARGBUF[at..<min(i, at + 200)], as: UTF8.self)) }
+        // 600 bytes of each: a shell's -c script starts with the snapshot it sources, and the command comes after that.
+        if argv.count < 4 { argv.append(String(decoding: ARGBUF[at..<min(i, at + 600)], as: UTF8.self)) }
         // Every argument, not only the first four: a session id in a path under the session's temp folder.
         if argSid == nil && i - at > mark.count {
             let end = min(i, at + 600)
@@ -323,12 +411,7 @@ func claudeOrigin(_ pid: Int32) -> Origin {
     }
     let tool = builtinTool(exe: exe, argv0: argv.first ?? "")
     // What the process is running, for programs whose own name says little (node, Python, a shell): the script, never its options.
-    var title: String? = nil
-    if let first = argv.first {
-        let words = first.split(separator: " ")
-        if words.count > 1 { title = words.prefix(4).joined(separator: " ") }
-        else if let script = argv.dropFirst().first(where: { !$0.hasPrefix("-") && !$0.contains("=") }) { title = "\((first as NSString).lastPathComponent) \((script as NSString).lastPathComponent)" }
-    }
+    let title = commandTitle(argv)
     var sid: String? = nil, cpid: Int32? = nil, bundle: String? = nil, vars = 0
     func has(_ key: [UInt8], _ at: Int, _ end: Int) -> Bool { guard end - at > key.count else { return false }; for k in 0..<key.count where ARGBUF[at + k] != key[k] { return false }; return true }
     while i < size {
@@ -725,6 +808,15 @@ final class Model: ObservableObject {
     /** The line under the CPU and memory figures in both the dashboard and the menu panel. */
     var cpuNote: String? { sysKernel.map { "기기 전체 중 커널 시간 \(pct1($0 * 100))" } }
     var memNote: String? { guard let c = compressedMb, let s = swapUsedMb, c >= 1 || s >= 1 else { return nil }; return "압축 \(memText(c)), 스왑 \(memText(s))" }
+    /**
+     * The panel's line under the memory split. Each program's figure counts its compressed and swapped pages, so the names can
+     * add up to more than the machine has in use: past 2% the line gives that sum and what is in it.
+     */
+    func memSumNote(_ sum: Double) -> String? {
+        guard let used = sysMemMb, used > 0, sum > used * 1.02 else { return memNote }
+        guard let c = compressedMb, let s = swapUsedMb else { return "이름별 합계 \(memText(sum)), 압축과 스왑 포함" }
+        return "이름별 합계 \(memText(sum)), 압축 \(memText(c))와 스왑 \(memText(s)) 포함"
+    }
     private var origins: [Int32: (start: UInt64, origin: Origin)] = [:]
     private var inherited: [Int32: (start: UInt64, sid: String?, cpid: Int32?)] = [:]   // a top whose own environment is hidden: what a descendant said
     var ownerOf: [Int32: Int] = [:]            // process: the session it is charged to, or -1 for one an ended session left
@@ -867,10 +959,36 @@ final class Model: ObservableObject {
         guard let u = usage[s.pid] else { return .idle }
         return u.work.values.contains { $0.cpu >= 0.02 || $0.gpu >= 0.05 } ? .active : .idle
     }
-    /** A main session's phase counting the sessions it started: resting itself while one of them works is working. */
+    /**
+     * A main session's phase counting the sessions it started. Resting itself, it takes on what they are doing: working while
+     * one of them works, and waiting for the user while one only waits for an answer (that one read as working, above a
+     * line that said none was).
+     */
     func mainPhase(_ s: Session, subs: [Session]) -> Phase {
         let p = phase(s)
-        return p == .idle && subs.contains(where: { phase($0) != .idle }) ? .active : p
+        guard p == .idle else { return p }
+        let theirs = subs.map { phase($0) }
+        return theirs.contains(.active) ? .active : theirs.contains(.needsUser) ? .needsUser : .idle
+    }
+    /**
+     * What a session is drawn with: its phase, and how many sessions it started are at work, by the same test mainPhase uses,
+     * so the words never miss what made the phase active. A started session speaks for itself only, as its own line does.
+     */
+    func shown(_ s: Session) -> (phase: Phase, started: Int) {
+        if parentSession[s.pid] != nil { return (phase(s), 0) }
+        let subs = (snap?.sessions ?? []).filter { parentSession[$0.pid] == s.pid }
+        return (mainPhase(s, subs: subs), subs.filter { phase($0) == .active }.count)
+    }
+    struct Counts { var active = 0, mains = 0, user = 0, idle = 0, subs = 0 }
+    /**
+     * How many main sessions work, wait for the user or rest, and how many sessions they started. The panel's title and the
+     * dashboard both read this one count: when each counted for itself the same sessions came out as different numbers.
+     */
+    func counts(_ snap: Snapshot) -> Counts {
+        let mainOnes = snap.sessions.filter { parentSession[$0.pid] == nil }
+        // A main session counts as working while a session it started works: the list on the right says the same.
+        let phases = mainOnes.map { s in mainPhase(s, subs: snap.sessions.filter { parentSession[$0.pid] == s.pid }) }
+        return Counts(active: phases.filter { $0 == .active }.count, mains: mainOnes.count, user: phases.filter { $0 == .needsUser }.count, idle: phases.filter { $0 == .idle }.count, subs: snap.sessions.count - mainOnes.count)
     }
     /** How many sessions of a group were started by another session of it. The rest are its main sessions. */
     func subCount(_ g: SessionGroup) -> Int {
@@ -1177,7 +1295,8 @@ final class RuleBook: ObservableObject {
 // ---------- the runner: the member's town animal, drawn in code as a template image ----------
 // Thirty species and the ghost, one per grade of Sprag Town (GRADES in site/assets/scene/office-scene.js). They share a
 // whole-body gallop (the spine gathers and stretches, the body pitches and bounces, the tail trails) in a three-quarter
-// view with two eyes; birds and the dragon fly, the frog hops, the duck and chick walk, the ghost floats.
+// view with two eyes; birds and the dragon fly, the frog hops, the duck and chick walk, the ghost floats. Under a light
+// load they walk (the birds glide, the frog takes small hops), and with nothing to do they lie down, blink and doze off.
 let RUNNER_SCALE: CGFloat = 0.9
 /** The species to draw: the member's town grade; without one (no team, nothing uploaded) the ghost. */
 func runnerSpecies(_ grade: String?) -> Sp { SPECIES.first { $0.id == grade } ?? SPECIES.first { $0.id == "ghost" }! }
@@ -1193,7 +1312,21 @@ let GAL: [Key] = [
     Key(flex: 0.0, pitch: 11, lift: -0.3, fn: (44, 18), ff: (56, 34), hn: (0, -14), hf: (-16, -30)),       // hind carry
     Key(flex: 0.6, pitch: 6, lift: 0.9, fn: (66, 58), ff: (62, 64), hn: (-44, -60), hf: (-56, -70)),       // push off
 ]
-let STAND2 = Key(flex: 0, pitch: 0, lift: 0, fn: (4, -2), ff: (-6, 3), hn: (-8, 6), hf: (5, 12))
+/** How the runner moves: at rest, walking under a light load, or at a full run. */
+enum Gait { case rest, walk, run }
+// One leg's walk as (upper, lower) angles: five poses on the ground sliding back, then three swinging forward with the
+// foot off the ground (bent less, it dragged along the ground on its way forward). A gallop slowed down is not a walk: its
+// flight poses hung in the air for a fifth of a second each.
+let WALK_LEG: [(Double, Double)] = [(20, 16), (10, 6), (0, -4), (-10, -14), (-20, -26), (-8, -74), (16, -58), (28, -12)]
+/** The walk's pose at step i of eight: a four-beat walk, each leg a quarter of the cycle after the one before it. */
+func walkKey(_ i: Int) -> Key {
+    func leg(_ off: Int) -> (Double, Double) { WALK_LEG[((i - off) % 8 + 8) % 8] }
+    let ph = 2 * Double.pi * Double(i) / 8
+    return Key(flex: 0.12 * sin(ph), pitch: 1.5 * sin(ph), lift: 0.12 + 0.12 * sin(2 * ph), fn: leg(2), ff: leg(6), hn: leg(0), hf: leg(4))
+}
+let WALK: [Key] = (0..<8).map(walkKey)
+// Lying down: the belly on the ground, the front paws out ahead and the hind legs folded under.
+let REST = Key(flex: 0, pitch: 0, lift: 0, fn: (74, 92), ff: (70, 90), hn: (58, 96), hf: (54, 94))
 
 enum Ear { case pricked, round, long, cat, tiny, floppy, side, mouse, horse, sheep, pig, none }
 enum Tail { case curl, long, bushy, stub, tuft, thin, curly, ringed, squirrel, thinLong, hang, flow, wag, short, monkey, rope, none }
@@ -1233,7 +1366,7 @@ let SPECIES: [Sp] = [
     Sp(id: "sheep", label: "양", ear: .sheep, tail: .stub, len: 9.6, chest: 3.6, hip: 3.6, legF: 9.2, legH: 9.2, head: 2.2, snout: 1.8, snoutH: 1.3, neckX: 4.4, neckY: 3.0, flexAmp: 0.7, liftAmp: 0.9, legW: 0.75, x: ["wool"]),
     Sp(id: "hedgehog", label: "고슴도치", ear: .round, tail: .none, len: 8.4, chest: 3.0, hip: 3.0, legF: 4.2, legH: 4.2, head: 2.3, snout: 2.8, snoutH: 0.8, neckX: 3.6, neckY: 1.6, flexAmp: 0.4, liftAmp: 0.4, legW: 0.9, x: ["spikes"]),
     Sp(id: "squirrel", label: "다람쥐", ear: .cat, tail: .squirrel, len: 8.0, chest: 2.6, hip: 2.9, legF: 5.0, legH: 7.0, head: 2.5, snout: 1.2, snoutH: 1.2, neckX: 3.0, neckY: 3.4, flexAmp: 1.3, liftAmp: 1.35, pitchAmp: 1.4, legW: 0.85),
-    Sp(id: "hamster", label: "햄스터", ear: .round, tail: .none, len: 7.6, chest: 3.6, hip: 3.8, legF: 3.6, legH: 3.6, head: 3.0, snout: 1.0, snoutH: 1.5, neckX: 2.6, neckY: 2.4, flexAmp: 0.3, liftAmp: 0.45, legW: 1.0),
+    Sp(id: "hamster", label: "햄스터", ear: .round, tail: .none, len: 7.6, chest: 3.6, hip: 3.8, legF: 4.8, legH: 4.8, head: 3.0, snout: 1.0, snoutH: 1.5, neckX: 2.6, neckY: 2.4, flexAmp: 0.3, liftAmp: 0.45, legW: 1.0),
     Sp(id: "mouse", label: "생쥐", ear: .mouse, tail: .thinLong, len: 8.0, chest: 2.6, hip: 2.8, legF: 4.6, legH: 4.8, head: 2.4, snout: 2.6, snoutH: 0.8, neckX: 3.2, neckY: 2.4, flexAmp: 0.8, liftAmp: 0.8, legW: 0.8),
     Sp(id: "frog", label: "개구리", kind: 4),
     Sp(id: "duck", label: "오리", kind: 5),
@@ -1248,55 +1381,77 @@ func rot(_ p: NSPoint, _ c: NSPoint, _ a: CGFloat) -> NSPoint {
 func line2(_ a: NSPoint, _ b: NSPoint, _ w: CGFloat) { let q = NSBezierPath(); q.lineWidth = w; q.lineCapStyle = .round; q.move(to: a); q.line(to: b); q.stroke() }
 func oval(_ c: NSPoint, _ rx: CGFloat, _ ry: CGFloat) { NSBezierPath(ovalIn: NSRect(x: c.x - rx, y: c.y - ry, width: rx * 2, height: ry * 2)).fill() }
 
-func runner(_ sp: Sp, frame: Int, idle: Bool) -> NSImage {
+func runner(_ sp: Sp, frame: Int, gait: Gait, shut: Bool = false) -> NSImage {
     let size = NSSize(width: 31 * RUNNER_SCALE, height: 21.4 * RUNNER_SCALE)
     // The drawing is its own function. Swift 6.0 type-checks a multi-statement closure together with the call that
     // takes it, and this body inside NSImage(size:flipped:) gave up with "unable to type-check this expression in
     // reasonable time" (#22). A function body is checked statement by statement.
-    let img = NSImage(size: size, flipped: false) { _ in drawRunner(sp, frame: frame, idle: idle); return true }
+    let img = NSImage(size: size, flipped: false) { _ in drawRunner(sp, frame: frame, gait: gait, shut: shut); return true }
     img.isTemplate = true
     return img
 }
-var RUNNER_FRAMES: [String: [NSImage]] = [:]   // species id: its running poses, drawn once
-var RUNNER_RESTS: [String: [NSImage]] = [:]    // species id: its resting poses, drawn once
+var RUNNER_FRAMES: [String: [NSImage]] = [:]   // "<species>/<gait>/<eyes shut>": that cycle's eight poses, drawn once
 /**
- * A species' running or resting poses as finished bitmaps at twice the point size. The menu bar shows a new pose up to 30
- * times a second; drawing the vector paths again for each one cost the app and the menu bar's server CPU for nothing.
+ * One cycle of a species (a gait, eyes open or shut) as finished bitmaps at twice the point size. The menu bar shows a new
+ * pose up to 30 times a second; drawing the vector paths again for each one cost the app and the menu bar's server CPU for nothing.
  */
-func runnerFrames(_ sp: Sp, idle: Bool) -> [NSImage] {
-    if let f = idle ? RUNNER_RESTS[sp.id] : RUNNER_FRAMES[sp.id] { return f }
-    let f = (0..<GAL.count).map { runnerBitmap(sp, frame: $0, idle: idle) }
-    if idle { RUNNER_RESTS[sp.id] = f } else { RUNNER_FRAMES[sp.id] = f }
+func runnerFrames(_ sp: Sp, gait: Gait, shut: Bool = false) -> [NSImage] {
+    let key = "\(sp.id)/\(gait)/\(shut)"
+    if let f = RUNNER_FRAMES[key] { return f }
+    let f = (0..<GAL.count).map { runnerBitmap(sp, frame: $0, gait: gait, shut: shut) }
+    RUNNER_FRAMES[key] = f
     return f
 }
 /** The running pose that reads as that animal on the move in a still picture: wings up for fliers, mid-leap for the frog, a stride otherwise. */
 func restPose(_ sp: Sp) -> Int {
     sp.fly > 0 || sp.x.contains("wings") ? 2 : sp.kind == 4 ? 2 : sp.kind == 7 ? 0 : sp.kind == 5 || sp.kind == 6 ? 1 : 7
 }
-let RUN_SLOW = 1.2               // seconds for one stride at the slowest run (5% load)
+let RUN_SLOW = 1.2               // seconds for one stride at the slowest walk (5% load)
 let RUN_FAST = 8.0 / 30          // at 100%: eight poses, one per tick at 30 ticks a second
 let RUN_START = 7.0, RUN_STOP = 4.0, RUN_STOP_HOLD = 2.0
-/** Seconds one stride takes at a whole-machine load of 0...100. Equal steps of load change the pace by equal ratios. */
+let RUN_FROM = 35.0, RUN_BACK = 30.0   // the walk breaks into a run at RUN_FROM and falls back to a walk under RUN_BACK
+let GAIT_HOLD = 2.0              // seconds a gait lasts at least: a load that swings across both marks every second changed it every second
+let GAIT_PACE = 0.7              // seconds a stride takes where the two gaits meet
+let NAP_AFTER = 90.0             // seconds at rest before the eyes close
+/**
+ * Seconds one stride takes at a whole-machine load of 0...100. Equal steps of load change the pace by equal ratios, within
+ * the walk (RUN_SLOW down to GAIT_PACE) and within the run (GAIT_PACE down to RUN_FAST), and the two meet at RUN_FROM so
+ * changing gait never changes the pace.
+ */
 func runnerStride(_ load: Double) -> Double {
     let l = min(100, max(5, load))
-    return RUN_SLOW * pow(RUN_FAST / RUN_SLOW, (l - 5) / 95)
+    if l < RUN_FROM { return RUN_SLOW * pow(GAIT_PACE / RUN_SLOW, (l - 5) / (RUN_FROM - 5)) }
+    return GAIT_PACE * pow(RUN_FAST / GAIT_PACE, (l - RUN_FROM) / (100 - RUN_FROM))
+}
+/**
+ * When a resting runner shuts its eyes. tick counts the seconds at rest: a blink is one short frame every few seconds at
+ * uneven gaps (a fixed beat read as a machine), twice in a row now and then, and after NAP_AFTER the eyes stay shut.
+ */
+func restEyesShut(tick: Int) -> (shut: Bool, brief: Bool) {
+    if Double(tick) >= NAP_AFTER { return (true, false) }
+    let beat = tick % 23
+    return (beat == 4 || beat == 11 || beat == 12 || beat == 19, true)
 }
 /**
  * Whether the runner rests or runs, and how fast. It starts at RUN_START and stops only after RUN_STOP_HOLD seconds under
  * RUN_STOP: with one threshold, a load hovering around it swapped the whole picture back and forth. The pace follows the
  * measured load over a moment (faster up than down), since a reading comes once a second and its jumps showed as steps.
+ * The same goes for the gait: it runs from RUN_FROM and walks again only under RUN_BACK.
  */
 struct RunnerPace {
     var target = 0.0                // the last reading, 0...100
     var load = 0.0                  // what the pace is drawn for
     var idle = true
-    var calmSince: Double? = nil    // since when a running runner has read under RUN_STOP
+    var running = false             // at a run, not a walk; means nothing while idle
+    var calmSince: Double? = nil    // since when a moving runner has read under RUN_STOP
+    var gaitAt = -Double.infinity   // when it last changed between walk and run
+    var gait: Gait { idle ? .rest : running ? .run : .walk }
     /** One tick. target: a new reading, nil when none came. Returns true on the tick that starts a run. */
     mutating func step(target reading: Double?, now: Double, dt: Double) -> Bool {
         if let r = reading { target = min(100, max(0, r)) }
         if idle {
             guard target >= RUN_START else { return false }
-            idle = false; load = target; calmSince = nil
+            idle = false; load = target; calmSince = nil; running = target >= RUN_FROM; gaitAt = now
             return true
         }
         if target < RUN_STOP {
@@ -1306,41 +1461,51 @@ struct RunnerPace {
         } else { calmSince = nil }
         let tau = target > load ? 0.5 : 1.2
         load += (target - load) * (1 - exp(-dt / tau))
+        if now - gaitAt >= GAIT_HOLD, running ? load < RUN_BACK : load >= RUN_FROM { running.toggle(); gaitAt = now }
         return false
     }
 }
-func runnerBitmap(_ sp: Sp, frame: Int, idle: Bool) -> NSImage {
+func runnerBitmap(_ sp: Sp, frame: Int, gait: Gait, shut: Bool = false) -> NSImage {
     let size = NSSize(width: 31 * RUNNER_SCALE, height: 21.4 * RUNNER_SCALE)
     let w = Int((size.width * 2).rounded(.up)), h = Int((size.height * 2).rounded(.up))
     guard let rep = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: w, pixelsHigh: h, bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
-                                     colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0), let ctx = NSGraphicsContext(bitmapImageRep: rep) else { return runner(sp, frame: frame, idle: idle) }
+                                     colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0), let ctx = NSGraphicsContext(bitmapImageRep: rep) else { return runner(sp, frame: frame, gait: gait, shut: shut) }
     NSGraphicsContext.saveGraphicsState(); NSGraphicsContext.current = ctx
     ctx.cgContext.scaleBy(x: CGFloat(w) / size.width, y: CGFloat(h) / size.height)   // draw in points on a pixel grid twice as fine
-    drawRunner(sp, frame: frame, idle: idle)
+    drawRunner(sp, frame: frame, gait: gait, shut: shut)
     ctx.flushGraphics(); NSGraphicsContext.restoreGraphicsState()
     rep.size = size
     let img = NSImage(size: size); img.addRepresentation(rep); img.isTemplate = true
     return img
 }
 
-func drawRunner(_ sp: Sp, frame: Int, idle: Bool) {
+func drawRunner(_ sp: Sp, frame: Int, gait: Gait, shut: Bool = false) {
     let t = NSAffineTransform(); t.scale(by: RUNNER_SCALE); t.concat()
     NSColor.black.setFill(); NSColor.black.setStroke()
-    if sp.waddle { penguin(frame: frame, idle: idle); return }
-    if sp.fly > 0 { flyer(sp, frame: frame, idle: idle); return }
-    if sp.kind == 4 { frog(frame: frame, idle: idle); return }
-    if sp.kind == 5 || sp.kind == 6 { biped(chick: sp.kind == 6, frame: frame, idle: idle); return }
-    if sp.kind == 7 { ghost(frame: frame, idle: idle); return }
-    let k = idle ? STAND2 : GAL[frame % GAL.count]
+    if sp.waddle { penguin(frame: frame, gait: gait, shut: shut); return }
+    if sp.fly > 0 { flyer(sp, frame: frame, gait: gait, shut: shut); return }
+    if sp.kind == 4 { frog(frame: frame, gait: gait, shut: shut); return }
+    if sp.kind == 5 || sp.kind == 6 { biped(chick: sp.kind == 6, frame: frame, gait: gait, shut: shut); return }
+    if sp.kind == 7 { ghost(frame: frame, gait: gait, shut: shut); return }
+    let idle = gait == .rest, calm = gait != .run
+    let k = idle ? REST : gait == .walk ? WALK[frame % WALK.count] : GAL[frame % GAL.count]
     let n = GAL.count, ph = 2 * CGFloat.pi * CGFloat(frame % n) / CGFloat(n)
     let flex = CGFloat(k.flex * sp.flexAmp), lift = CGFloat(k.lift * sp.liftAmp) * 1.2
     let pitch = CGFloat(k.pitch * sp.pitchAmp) * .pi / 180
     let ground: CGFloat = 1.3
-    let airborne = sp.x.contains("wings") && !idle      // runs on air: the hooves never touch the ground
+    let airborne = sp.x.contains("wings") && !calm      // runs on air: the hooves never touch the ground
     let standY: CGFloat = ground + CGFloat(sp.legH) * LEGK * 0.86 + 0.9
-    let bob: CGFloat = idle ? 0.12 * sin(ph) : 0
+    let bob: CGFloat = idle ? 0.12 * sin(ph) : 0       // breathing
     let hover: CGFloat = airborne ? 1.2 : 0
-    let y0: CGFloat = standY + lift + bob + hover
+    let lieY: CGFloat = ground + CGFloat(max(sp.chest, sp.hip)) * 0.98
+    // Short legs hardly show under the body, so a short-legged walker also bobs with each step: without it a walking
+    // hamster could not be told from a resting one.
+    let step: CGFloat = gait == .walk && min(sp.legF, sp.legH) < 5.8 ? 0.4 * abs(sin(ph)) : 0
+    let y0: CGFloat = idle ? lieY + bob : standY + lift + bob + hover + step
+    // The standing height comes from the hind legs. At a walk the front legs reach that far too (a rabbit's and a
+    // squirrel's are much shorter and pawed the air), and lying down they are drawn short, so the paws stop before the
+    // muzzle: at full length they lay under it like a second jaw.
+    let frontLen = CGFloat(idle ? sp.legF * 0.65 : gait == .walk ? max(sp.legF, sp.legH * 0.87) : sp.legF) * LEGK
     let c = NSPoint(x: 14.6, y: y0)
     let half = CGFloat(sp.len) * BODYK / 2 * (1 + 0.17 * flex)
     let arch = flex < 0 ? -flex * 1.5 : -flex * 0.3   // gathered: the back humps up; stretched: nearly flat
@@ -1358,9 +1523,10 @@ func drawRunner(_ sp: Sp, frame: Int, idle: Bool) {
     }
     let sh = NSPoint(x: S.x - 0.4, y: S.y - CGFloat(sp.chest) * 0.35), hp = NSPoint(x: H.x + 0.5, y: H.y - CGFloat(sp.hip) * 0.3)
     // far legs
-    leg(sh, k.ff, CGFloat(sp.legF) * LEGK, false); leg(hp, k.hf, CGFloat(sp.legH) * LEGK, false)
+    leg(sh, k.ff, frontLen, false); leg(hp, k.hf, CGFloat(sp.legH) * LEGK, false)
     // tail, trailing the body by a quarter stride
-    let lag = sin(ph - .pi / 2), tb = rot(NSPoint(x: c.x - half - 0.6, y: y0 + 0.8), c, pitch)
+    // At rest a pose lasts a second, so a tail swinging as far as in a stride jumped like a clock's hand: it sways a third as far, and not at all asleep.
+    let lag = sin(ph - .pi / 2) * (idle ? (shut ? 0 : 0.35) : 1), tb = rot(NSPoint(x: c.x - half - 0.6, y: y0 + 0.8), c, pitch)
     let tail = NSBezierPath(); tail.lineCapStyle = .round; tail.lineJoinStyle = .round
     switch sp.tail {
     case .curl:
@@ -1431,9 +1597,9 @@ func drawRunner(_ sp: Sp, frame: Int, idle: Bool) {
         line2(tb, e, 0.7); oval(e, 0.6, 0.8)
     }
     // wings beat once a stride, the downstroke as the body rises; the far wing goes behind the body
-    let wingFlap: CGFloat = idle ? -0.15 : sin(ph + 0.6)
+    let wingFlap: CGFloat = calm ? -0.15 : sin(ph + 0.6)   // folded unless it runs
     let wingRoot = rot(NSPoint(x: c.x + half - 1.8, y: y0 + CGFloat(sp.chest) * 0.75), c, pitch)
-    if sp.x.contains("wings") { featherWing(NSPoint(x: wingRoot.x + 0.6, y: wingRoot.y + 0.3), flap: idle ? -0.15 : sin(ph + 0.25), span: idle ? 5.5 : 7.6, near: false) }
+    if sp.x.contains("wings") { featherWing(NSPoint(x: wingRoot.x + 0.6, y: wingRoot.y + 0.3), flap: calm ? -0.15 : sin(ph + 0.25), span: calm ? 5.5 : 7.6, near: false) }
     // torso: hip and chest masses joined along a spine that bends
     let sp2 = NSBezierPath(); sp2.lineWidth = CGFloat(min(sp.chest, sp.hip)) * 2.15; sp2.lineCapStyle = .round
     sp2.move(to: H); sp2.curve(to: S, controlPoint1: M, controlPoint2: M); sp2.stroke()
@@ -1446,7 +1612,7 @@ func drawRunner(_ sp: Sp, frame: Int, idle: Bool) {
         let u = 1 - t; return NSPoint(x: u * u * u * H.x + 3 * u * u * t * M.x + 3 * u * t * t * M.x + t * t * t * S.x, y: u * u * u * H.y + 3 * u * u * t * M.y + 3 * u * t * t * M.y + t * t * t * S.y)
     }
     if sp.x.contains("wool") {   // a white fleece with a scalloped outline: the puffs drawn dark, then hollowed out
-        leg(sh, k.fn, CGFloat(sp.legF) * LEGK, true); leg(hp, k.hn, CGFloat(sp.legH) * LEGK, true)   // under the fleece
+        leg(sh, k.fn, frontLen, true); leg(hp, k.hn, CGFloat(sp.legH) * LEGK, true)   // under the fleece
         var puffs: [(NSPoint, CGFloat)] = []
         for i in 0...5 { let p = along(CGFloat(i) / 5); puffs.append((NSPoint(x: p.x, y: p.y + br * 0.8), br * 0.62)); puffs.append((NSPoint(x: p.x, y: p.y - br * 0.55), br * 0.58)) }
         puffs.append((NSPoint(x: H.x - br * 0.8, y: H.y + 0.2), br * 0.62)); puffs.append((NSPoint(x: S.x + br * 0.55, y: S.y + br * 0.35), br * 0.6))
@@ -1472,14 +1638,14 @@ func drawRunner(_ sp: Sp, frame: Int, idle: Bool) {
         for t in [0.12, 0.32, 0.52, 0.72] as [CGFloat] { let p = along(t); line2(NSPoint(x: p.x - 0.4, y: p.y + br * 1.05), NSPoint(x: p.x + 0.4, y: p.y + br * 0.15), 0.55) }
         NSGraphicsContext.current?.compositingOperation = .sourceOver
     }
-    if sp.x.contains("wings") { featherWing(wingRoot, flap: wingFlap, span: idle ? 6.0 : 9.0, near: true) }
+    if sp.x.contains("wings") { featherWing(wingRoot, flap: wingFlap, span: calm ? 6.0 : 9.0, near: true) }
     // neck and head, turned three-quarters toward the viewer so both eyes show; the head stays steadier than the body
     let hpitch = pitch * 0.35, hr = CGFloat(sp.head) * HEADK
     let hc = NSPoint(x: S.x + CGFloat(sp.neckX) * 0.62 * cos(pitch) - CGFloat(sp.neckY) * 0.4 * sin(pitch),
                      y: S.y + CGFloat(sp.neckY) * 0.62 - lift * 0.3 + CGFloat(sp.neckX) * 0.8 * sin(pitch))
     line2(NSPoint(x: S.x + 0.4, y: S.y + 0.4), hc, hr * 1.3)
     if sp.mane {
-        lionMane(hc, hr, sweep: idle ? 0.05 : 0.32 + 0.12 * lag)
+        lionMane(hc, hr, sweep: idle ? 0.05 : calm ? 0.14 + 0.05 * lag : 0.32 + 0.12 * lag)
     }
     oval(hc, hr * 1.05, hr)
     let sn = CGFloat(sp.snout), sh2 = CGFloat(sp.snoutH)
@@ -1488,7 +1654,9 @@ func drawRunner(_ sp: Sp, frame: Int, idle: Bool) {
         oval(mc, hr * 0.42 + sn * 0.24, sh2 * 0.7 + 0.45)
         if sp.hump { oval(rot(NSPoint(x: mc.x + hr * 0.42 + sn * 0.2, y: mc.y + sh2 * 0.5), mc, 0), 0.85, 0.7) }  // a bear's nose at the tip
     }
-    let back = (lift > 0.8 ? 0.35 : 0.0) + (idle ? 0 : 0.12)
+    // The ears lie back with the height of the leap. A step at one height snapped them between two poses of the stride.
+    let up = min(1, max(0, (lift - 0.2) / 1.2))
+    let back = 0.35 * up + (calm ? 0 : 0.12)
     func ear(_ base0: CGFloat, _ base1: CGFloat, _ tipX: CGFloat, _ tipY: CGFloat) {
         let a = rot(NSPoint(x: hc.x + base0, y: hc.y + hr * 0.55), hc, hpitch), b = rot(NSPoint(x: hc.x + base1, y: hc.y + hr * 0.7), hc, hpitch)
         let tip = rot(NSPoint(x: hc.x + tipX, y: hc.y + tipY), hc, hpitch + CGFloat(back))
@@ -1512,7 +1680,7 @@ func drawRunner(_ sp: Sp, frame: Int, idle: Bool) {
         let fb = rot(NSPoint(x: hc.x + hr * 0.55, y: hc.y + hr * 0.75), hc, hpitch)
         taper(fb, NSPoint(x: fb.x + hr * 0.35, y: fb.y - hr * 0.35), hr * 0.5, hr * 0.45)
         let base = rot(NSPoint(x: hc.x - hr * 0.88, y: hc.y + hr * 0.55), hc, hpitch)
-        let tip = NSPoint(x: base.x - hr * 0.55 - lag * hr * 0.3, y: base.y - hr * 1.4 + (lift > 0.8 ? hr * 0.55 : 0))
+        let tip = NSPoint(x: base.x - hr * 0.55 - lag * hr * 0.3, y: base.y - hr * 1.4 + hr * 0.55 * up)
         NSGraphicsContext.current?.compositingOperation = .clear
         taper(base, tip, hr * 0.5 + 1.0, hr * 0.66 + 1.0)
         NSGraphicsContext.current?.compositingOperation = .sourceOver
@@ -1574,26 +1742,33 @@ func drawRunner(_ sp: Sp, frame: Int, idle: Bool) {
         oval(hc, hr * 0.84, hr * 0.8)
         NSGraphicsContext.current?.compositingOperation = .sourceOver
         for (x, y, r) in [(0.42, 0.06, 0.36), (-0.2, 0.1, 0.3)] as [(CGFloat, CGFloat, CGFloat)] {
-            let p = NSBezierPath(ovalIn: NSRect(x: -r * hr, y: -r * hr * 0.8, width: 2 * r * hr, height: 1.6 * r * hr))
+            // Shut, the patches are half as tall: at full height the patches alone looked like eyes opened wider.
+            let tall: CGFloat = shut ? 0.4 : 0.8
+            let p = NSBezierPath(ovalIn: NSRect(x: -r * hr, y: -r * hr * tall, width: 2 * r * hr, height: 2 * tall * r * hr))
             let tr = NSAffineTransform(); tr.translateX(by: hc.x + hr * x, yBy: hc.y + hr * y); tr.rotate(byRadians: -0.5); p.transform(using: tr as AffineTransform); p.fill()
         }
         oval(NSPoint(x: hc.x + hr * 0.78, y: hc.y - hr * 0.32), hr * 0.17, hr * 0.13)
     }
     // near legs
-    if !sp.x.contains("wool") { leg(sh, k.fn, CGFloat(sp.legF) * LEGK, true); leg(hp, k.hn, CGFloat(sp.legH) * LEGK, true) }
-    eyes(NSPoint(x: hc.x + hr * CGFloat(sp.eyeDx), y: hc.y), hr, hpitch, CGFloat(sp.eyeK))
+    if !sp.x.contains("wool") { leg(sh, k.fn, frontLen, true); leg(hp, k.hn, CGFloat(sp.legH) * LEGK, true) }
+    // A panda's shut eyes are its patches alone: a line cut through each dark patch read as stripes across the face.
+    if !(shut && sp.x.contains("panda")) { eyes(NSPoint(x: hc.x + hr * CGFloat(sp.eyeDx), y: hc.y), hr, hpitch, CGFloat(sp.eyeK), shut: shut) }
 }
 
-/** A penguin does not gallop: it waddles, rocking side to side with the flippers out. */
-func penguin(frame: Int, idle: Bool) {
+/** A penguin does not gallop: it waddles, rocking side to side with the flippers out. Walking, it rocks and hops half as much. */
+func penguin(frame: Int, gait: Gait, shut: Bool) {
     let n = GAL.count, ph = 2 * CGFloat.pi * CGFloat(frame % n) / CGFloat(n)
-    let rock = idle ? 0.04 * sin(ph) : 0.2 * sin(ph), hop = idle ? 0 : 0.7 * abs(cos(ph))
+    let idle = gait == .rest, amp: CGFloat = gait == .walk ? 0.5 : 1
+    // It leans onto the foot that carries it, lifts the other and is highest then; the signs had it lean toward the lifted
+    // foot. At a run it also tips forward, which is what tells the run from the walk at this size.
+    let sway = idle ? 0.04 * sin(ph) : 0.2 * amp * sin(ph)
+    let rock = sway - (gait == .run ? 0.13 : 0), hop = idle ? 0 : 0.7 * amp * abs(sin(ph))
     let ground: CGFloat = 1.3
     let base = NSPoint(x: 15.5, y: ground + 1.4 + hop)
     let c = NSPoint(x: base.x, y: base.y + 7.4)
     // feet: the one carrying the weight stays down
     for (i, dx) in [(0, -1.8), (1, 1.6)] as [(Int, CGFloat)] {
-        let up = idle ? 0 : max(0, (i == 0 ? 1 : -1) * sin(ph)) * 1.2
+        let up = idle ? 0 : max(0, (i == 0 ? -1 : 1) * sin(ph)) * 1.2 * (gait == .walk ? 0.7 : 1)
         oval(NSPoint(x: base.x + dx + 1.0, y: ground + 0.5 + up), 1.9, 0.75)
     }
     let body = NSBezierPath(ovalIn: NSRect(x: c.x - 5.0, y: c.y - 7.6, width: 10.0, height: 14.4))
@@ -1605,23 +1780,37 @@ func penguin(frame: Int, idle: Bool) {
     let beak = NSBezierPath(); beak.move(to: b1); beak.line(to: b2); beak.line(to: b3); beak.close(); beak.fill()
     for (sx, sgn) in [(-4.4, -1.0), (4.4, 1.0)] as [(CGFloat, CGFloat)] {   // flippers flap out
         let root = rot(NSPoint(x: c.x + sx, y: c.y + 2.2), base, rock)
-        let ang = (idle ? 0.25 : 0.45 + 0.35 * sin(ph * 2)) * sgn
+        let ang = (idle ? 0.25 : gait == .walk ? 0.32 + 0.14 * sin(ph * 2) : 0.45 + 0.35 * sin(ph * 2)) * sgn
         line2(root, NSPoint(x: root.x + sin(ang) * 5.2, y: root.y - cos(ang) * 5.2), 1.9)
     }
     NSGraphicsContext.current?.compositingOperation = .clear
     let belly = NSBezierPath(ovalIn: NSRect(x: c.x - 1.2, y: c.y - 6.0, width: 5.4, height: 10.2))
     belly.transform(using: t as AffineTransform); belly.fill()
-    eyes(head, 3.4, rock)
+    eyes(head, 3.4, rock, shut: shut)
 }
 
 let HEADK: CGFloat = 1.42, LEGK: CGFloat = 0.72, BODYK: CGFloat = 0.74
 /** Two eyes on a face turned toward the viewer: the far one a little smaller, pupils looking where the animal runs. */
-func eyes(_ hc: NSPoint, _ hr: CGFloat, _ a: CGFloat, _ k: CGFloat = 1) {
+func eyes(_ hc: NSPoint, _ hr: CGFloat, _ a: CGFloat, _ k: CGFloat = 1, shut: Bool = false) {
     let spots: [(CGFloat, CGFloat, CGFloat)] = [(0.42, 0.1, 0.33 * k), (-0.2, 0.14, 0.28 * k)]
     NSGraphicsContext.current?.compositingOperation = .clear
+    if shut {   // closed: each eye is one short line, which still reads at menu bar size
+        for (x, y, r) in spots { shutEye(rot(NSPoint(x: hc.x + hr * x, y: hc.y + hr * y), hc, a), hr * r * 0.6, a) }
+        NSGraphicsContext.current?.compositingOperation = .sourceOver
+        return
+    }
     for (x, y, r) in spots { oval(rot(NSPoint(x: hc.x + hr * x, y: hc.y + hr * y), hc, a), hr * r, hr * r * 1.1) }
     NSGraphicsContext.current?.compositingOperation = .sourceOver
     for (x, y, r) in spots { oval(rot(NSPoint(x: hc.x + hr * (x + r * 0.35), y: hc.y + hr * y), hc, a), hr * r * 0.5, hr * r * 0.6) }
+}
+/**
+ * One closed eye: a line of half-width w through c, tilted with the head. The caller has set the compositing (cut out, or
+ * drawn). The ends are square and the line is short: round ends reached across the gap between the eyes and the two
+ * read as one bar, like sunglasses.
+ */
+func shutEye(_ c: NSPoint, _ w: CGFloat, _ a: CGFloat) {
+    let q = NSBezierPath(); q.lineWidth = 0.7; q.lineCapStyle = .butt
+    q.move(to: NSPoint(x: c.x - cos(a) * w, y: c.y - sin(a) * w)); q.line(to: NSPoint(x: c.x + cos(a) * w, y: c.y + sin(a) * w)); q.stroke()
 }
 func taper(_ a: NSPoint, _ b: NSPoint, _ w1: CGFloat, _ w2: CGFloat) {
     let dx = b.x - a.x, dy = b.y - a.y, d = max(0.001, hypot(dx, dy)), nx = -dy / d, ny = dx / d
@@ -1632,11 +1821,17 @@ func taper(_ a: NSPoint, _ b: NSPoint, _ w1: CGFloat, _ w2: CGFloat) {
 }
 
 
-/** Birds and the dragon fly: the wings beat, the body rises on the downstroke, a level wing is seen end-on and looks short. */
-func flyer(_ sp: Sp, frame: Int, idle: Bool) {
+/**
+ * Birds and the dragon fly: the wings beat, the body rises on the downstroke, a level wing is seen end-on and looks short.
+ * Under a light load they glide, the wings held up in a shallow V and barely moving; at rest they perch.
+ */
+func flyer(_ sp: Sp, frame: Int, gait: Gait, shut: Bool) {
     let n = GAL.count, ph = 2 * CGFloat.pi * CGFloat(frame % n) / CGFloat(n)
     let ground: CGFloat = 1.3, style = sp.fly
-    let flap: CGFloat = idle ? 0 : sin(ph)
+    let idle = gait == .rest, glide = gait == .walk
+    /** How far up a wing is, -1...1, a beat of phase `at`: the full stroke in flight, a small sway about a raised wing in a glide. */
+    func beat(_ at: CGFloat) -> CGFloat { glide ? 0.62 + 0.1 * sin(at) : sin(at) }   // a wider sway read as slow flapping
+    let flap: CGFloat = idle ? 0 : glide ? 0.1 * sin(ph) : sin(ph)
     let bob: CGFloat = idle ? 0.15 * sin(ph) : -flap * 1.1
     let c = NSPoint(x: style == 3 ? 15.0 : 14.2, y: idle ? ground + 6.6 + bob : 10.0 + bob)
     let tilt: CGFloat = idle ? 0 : 0.1
@@ -1648,7 +1843,7 @@ func flyer(_ sp: Sp, frame: Int, idle: Bool) {
             w.move(to: a); w.curve(to: t, controlPoint1: R(-1.0, 3.6), controlPoint2: R(-4.4, 2.6)); w.curve(to: a, controlPoint1: R(-3.6, -1.2), controlPoint2: R(-0.6, -0.6)); w.close(); w.fill()
             return
         }
-        let phase = near ? flap : sin(ph - 0.35)
+        let phase = near ? beat(ph) : beat(ph - 0.35)
         let g = CGFloat.pi - phase * 1.2 + (near ? 0 : 0.1)
         let span: CGFloat = (style == 2 ? 8.6 : style == 3 ? 8.8 : 9.8) * (0.42 + 0.58 * abs(phase)) * (near ? 1 : 0.85)
         let u = NSPoint(x: cos(g), y: sin(g))
@@ -1679,7 +1874,7 @@ func flyer(_ sp: Sp, frame: Int, idle: Bool) {
     case 1: let t = NSBezierPath(); t.move(to: R(-4.0, 1.2)); t.line(to: R(-8.4, 2.4)); t.line(to: R(-8.6, -1.2)); t.line(to: R(-4.0, -0.8)); t.close(); t.fill()
     case 2: let t = NSBezierPath(); t.move(to: R(-3.6, 0.8)); t.line(to: R(-6.2, 0.6)); t.line(to: R(-5.8, -1.4)); t.line(to: R(-3.2, -1.2)); t.close(); t.fill()
     default:
-        let wv = idle ? 0.3 * sin(ph) : 1.4 * sin(ph - 1.2)
+        let wv = idle ? 0.3 * sin(ph) : (glide ? 0.7 : 1.4) * sin(ph - 1.2)
         let t = NSBezierPath(); t.lineCapStyle = .round
         let end = R(-11.2, 0.4 + wv)
         t.move(to: R(-3.0, 0.2)); t.curve(to: end, controlPoint1: R(-6.0, -1.6 - wv), controlPoint2: R(-8.6, 1.6 + wv))
@@ -1721,12 +1916,15 @@ func flyer(_ sp: Sp, frame: Int, idle: Bool) {
     wing(true)
     if style == 2 {  // an owl's face is all eyes
         NSGraphicsContext.current?.compositingOperation = .clear
-        for x in [-0.42, 0.42] as [CGFloat] { oval(NSPoint(x: hc.x + hr * x, y: hc.y + hr * 0.05), hr * 0.38, hr * 0.4) }
+        for x in [-0.42, 0.42] as [CGFloat] {
+            let e = NSPoint(x: hc.x + hr * x, y: hc.y + hr * 0.05)
+            if shut { shutEye(e, hr * 0.24, 0) } else { oval(e, hr * 0.38, hr * 0.4) }
+        }
         NSGraphicsContext.current?.compositingOperation = .sourceOver
-        for x in [-0.42, 0.42] as [CGFloat] { oval(NSPoint(x: hc.x + hr * (x + 0.1), y: hc.y + hr * 0.02), hr * 0.18, hr * 0.2) }
+        if !shut { for x in [-0.42, 0.42] as [CGFloat] { oval(NSPoint(x: hc.x + hr * (x + 0.1), y: hc.y + hr * 0.02), hr * 0.18, hr * 0.2) } }
         let b = NSBezierPath(); b.move(to: NSPoint(x: hc.x - hr * 0.12, y: hc.y - hr * 0.35)); b.line(to: NSPoint(x: hc.x + hr * 0.12, y: hc.y - hr * 0.35)); b.line(to: NSPoint(x: hc.x, y: hc.y - hr * 0.7)); b.close(); b.fill()
     } else {
-        eyes(hc, hr, 0)
+        eyes(hc, hr, 0, shut: shut)
     }
 }
 
@@ -1783,14 +1981,19 @@ func featherWing(_ root: NSPoint, flap: CGFloat, span full: CGFloat, near: Bool)
     }
 }
 
-/** A frog hops: it crouches, kicks its long hind legs straight out behind, flies in an arc and lands on its front feet. */
-func frog(frame: Int, idle: Bool) {
+/**
+ * A frog hops: it crouches, kicks its long hind legs straight out behind, flies in an arc and lands on its front feet.
+ * Under a light load the hops are small and low.
+ */
+func frog(frame: Int, gait: Gait, shut: Bool) {
     let n = GAL.count, i = frame % n, ground: CGFloat = 1.3
+    let idle = gait == .rest, small: CGFloat = gait == .walk ? 0.45 : 1, fold: CGFloat = gait == .walk ? 0.6 : 1
     // phase of the hop: 0 crouched, 1 fully stretched in the air
     let ext: [CGFloat] = [0.0, 0.7, 1.0, 0.85, 0.55, 0.3, 0.1, 0.0]
     let hgt: [CGFloat] = [0.0, 1.6, 4.2, 5.4, 4.8, 2.8, 0.6, 0.0]
     let tilt: [CGFloat] = [0.0, 0.38, 0.3, 0.12, -0.08, -0.25, -0.3, -0.05]
-    let e = idle ? 0 : ext[i], h = idle ? 0.15 * sin(CGFloat(frame) * 0.8) : hgt[i], a = idle ? 0 : tilt[i]
+    // At rest it breathes over the whole cycle. The old term did not come back to its start after eight poses, so the frog twitched once a cycle.
+    let e = idle ? 0 : ext[i] * fold, h = idle ? 0.15 * sin(2 * CGFloat.pi * CGFloat(i) / CGFloat(n)) : hgt[i] * small, a = idle ? 0 : tilt[i] * fold
     let c = NSPoint(x: 15.0, y: ground + 3.4 + h)
     func R(_ x: CGFloat, _ y: CGFloat) -> NSPoint { rot(NSPoint(x: c.x + x, y: c.y + y), c, a) }
     let hip = R(-3.4, -0.6)
@@ -1816,26 +2019,35 @@ func frog(frame: Int, idle: Bool) {
     let e1 = R(3.6, 3.0), e2 = R(1.4, 3.1)
     oval(e1, 1.55, 1.5); oval(e2, 1.35, 1.35)
     NSGraphicsContext.current?.compositingOperation = .clear
-    oval(e1, 1.0, 1.0); oval(e2, 0.85, 0.85)
+    if shut { shutEye(e1, 0.65, a); shutEye(e2, 0.55, a) } else { oval(e1, 1.0, 1.0); oval(e2, 0.85, 0.85) }
     line2(R(3.0, -0.2), R(5.4, 0.6), 0.45)     // a wide mouth
     NSGraphicsContext.current?.compositingOperation = .sourceOver
-    oval(NSPoint(x: e1.x + 0.35, y: e1.y), 0.5, 0.55); oval(NSPoint(x: e2.x + 0.3, y: e2.y), 0.42, 0.48)
+    if !shut { oval(NSPoint(x: e1.x + 0.35, y: e1.y), 0.5, 0.55); oval(NSPoint(x: e2.x + 0.3, y: e2.y), 0.42, 0.48) }
 }
 
-/** Two legs: a duck waddles with its tail up and a flat bill; a chick is a round ball on quick little legs, flapping its stubs. */
-func biped(chick: Bool, frame: Int, idle: Bool) {
+/**
+ * Two legs: a duck waddles with its tail up and a flat bill; a chick is a round ball on quick little legs, flapping its stubs.
+ * Walking, both take smaller steps and the chick keeps its wings down; at rest they sit on the ground with their legs under them.
+ */
+func biped(chick: Bool, frame: Int, gait: Gait, shut: Bool) {
     let n = GAL.count, ph = 2 * CGFloat.pi * CGFloat(frame % n) / CGFloat(n)
     let ground: CGFloat = 1.3
-    let bob: CGFloat = idle ? 0.15 * sin(ph) : abs(sin(ph)) * (chick ? 1.1 : 0.7)
-    let roll: CGFloat = idle ? 0 : (chick ? 0.08 : 0.12) * sin(ph)
+    let idle = gait == .rest, amp: CGFloat = gait == .walk ? 0.5 : 1
+    // The body is highest as the legs pass under it and lowest with them apart, and the foot in the air is the one
+    // swinging forward. Both were the other way round: the planted foot slid forward and the lifted one went back.
+    let rise: CGFloat = (chick ? 1.1 : 0.7) * amp
+    let bob: CGFloat = idle ? 0.15 * sin(ph) : abs(cos(ph)) * rise
+    // At a run it leans into the run; at a walk it only sways. At menu bar size the lean is what tells the two apart.
+    let roll: CGFloat = idle ? 0 : gait == .walk ? (chick ? 0.06 : 0.08) * sin(ph) : -0.14 + (chick ? 0.08 : 0.12) * sin(ph)
     let legLen: CGFloat = chick ? 4.2 : 3.8
-    let c = NSPoint(x: 14.6, y: ground + legLen + (chick ? 4.0 : 3.0) + bob)
+    let reach = legLen + (chick ? 0.4 : 0.6) + rise   // from the hip to the ground with the leg straight under the body, at the top of a step
+    let c = NSPoint(x: 14.6, y: ground + (idle ? (chick ? 0.5 : 0.3) : legLen) + (chick ? 4.0 : 3.0) + bob)
     func R(_ x: CGFloat, _ y: CGFloat) -> NSPoint { rot(NSPoint(x: c.x + x, y: c.y + y), c, roll) }
     // legs: one in front, one behind, swapping each half stride
-    for k in 0..<2 {
-        let sw = idle ? 0 : sin(ph + CGFloat(k) * .pi) * (chick ? 0.7 : 0.5)
+    for k in 0..<2 where !idle {
+        let sw = sin(ph + CGFloat(k) * .pi) * (chick ? 0.7 : 0.5) * (gait == .walk ? 0.65 : 1)
         let hip = R(chick ? 0.2 : 0.6, chick ? -3.6 : -2.4)
-        let foot = NSPoint(x: hip.x + sin(sw) * legLen, y: max(ground, hip.y - cos(sw) * legLen + (idle ? 0 : max(0, -cos(ph + CGFloat(k) * .pi)) * 1.2)))
+        let foot = NSPoint(x: hip.x + sin(sw) * reach, y: max(ground, hip.y - cos(sw) * reach + max(0, cos(ph + CGFloat(k) * .pi)) * 1.2 * amp))
         line2(hip, foot, chick ? 0.75 : 1.0)
         if chick { line2(foot, NSPoint(x: foot.x + 1.4, y: foot.y), 0.6); line2(foot, NSPoint(x: foot.x + 1.0, y: foot.y + 0.7), 0.5) }
         else { let w = NSBezierPath(); w.move(to: NSPoint(x: foot.x - 0.4, y: foot.y + 0.3)); w.line(to: NSPoint(x: foot.x + 2.2, y: foot.y + 0.1)); w.line(to: NSPoint(x: foot.x + 1.8, y: foot.y - 0.6)); w.line(to: NSPoint(x: foot.x - 0.6, y: foot.y - 0.4)); w.close(); w.fill() }
@@ -1850,7 +2062,7 @@ func biped(chick: Bool, frame: Int, idle: Bool) {
         // a beak
         let b = NSBezierPath(); b.move(to: R(4.4, 3.0)); b.line(to: R(6.6, 2.3)); b.line(to: R(4.4, 1.6)); b.close(); b.fill()
         // stubby wings flap fast
-        let fl = idle ? 0.2 : 0.5 + 0.5 * sin(ph * 2)
+        let fl = idle ? 0.2 : gait == .walk ? 0.25 + 0.1 * sin(ph * 2) : 0.5 + 0.5 * sin(ph * 2)
         let wr = R(-2.4, 0.6)
         let w = NSBezierPath(); w.move(to: NSPoint(x: wr.x + 1.2, y: wr.y + 0.6)); w.line(to: NSPoint(x: wr.x - 2.6, y: wr.y + 0.4 + fl * 2.6)); w.line(to: NSPoint(x: wr.x - 1.6, y: wr.y - 1.0)); w.close(); w.fill()
     } else {
@@ -1869,20 +2081,21 @@ func biped(chick: Bool, frame: Int, idle: Bool) {
         // a wing drawn as a cut line on the side, lifting a little each step
         NSGraphicsContext.current?.compositingOperation = .clear
         let w = NSBezierPath(); w.lineWidth = 0.55; w.lineCapStyle = .round
-        w.move(to: R(1.8, 0.6)); w.curve(to: R(-4.2, 0.6 + (idle ? 0 : 0.8 * max(0, sin(ph)))), controlPoint1: R(0.4, -2.2), controlPoint2: R(-3.0, -1.6)); w.stroke()
+        w.move(to: R(1.8, 0.6)); w.curve(to: R(-4.2, 0.6 + (idle ? 0 : 0.8 * amp * max(0, sin(ph)))), controlPoint1: R(0.4, -2.2), controlPoint2: R(-3.0, -1.6)); w.stroke()
         NSGraphicsContext.current?.compositingOperation = .sourceOver
     }
-    eyes(hc, hr, roll, chick ? 0.9 : 0.85)
+    eyes(hc, hr, roll, chick ? 0.9 : 0.85, shut: shut)
 }
 
-/** The ghost, for a member with no data: a see-through sheet that floats instead of running, its hem rippling. */
-func ghost(frame: Int, idle: Bool) {
+/** The ghost, for a member with no data: a see-through sheet that floats instead of running, its hem rippling. It drifts upright under a light load and leans into a run. */
+func ghost(frame: Int, gait: Gait, shut: Bool) {
     let n = GAL.count, ph = 2 * CGFloat.pi * CGFloat(frame % n) / CGFloat(n)
+    let idle = gait == .rest, drift = gait == .walk
     guard let ctx = NSGraphicsContext.current?.cgContext else { return }
     ctx.saveGState(); ctx.setAlpha(0.62); ctx.beginTransparencyLayer(auxiliaryInfo: nil)
-    let bob: CGFloat = idle ? 0.5 * sin(ph) : 1.0 * sin(ph)
-    let lean: CGFloat = idle ? 0 : -0.22                    // leaning into the direction it drifts
-    let c = NSPoint(x: 16.0, y: 11.0 + bob)
+    let bob: CGFloat = idle ? 0.5 * sin(ph) : (drift ? 0.75 : 1.0) * sin(ph)
+    let lean: CGFloat = idle ? 0 : drift ? -0.05 : -0.24    // leaning into the direction it drifts
+    let c = NSPoint(x: 16.0, y: (idle ? 10.2 : 11.0) + bob)
     func R(_ x: CGFloat, _ y: CGFloat) -> NSPoint { rot(NSPoint(x: c.x + x, y: c.y + y), c, lean) }
     let p = NSBezierPath()
     p.move(to: R(-5.2, 0))
@@ -1898,16 +2111,16 @@ func ghost(frame: Int, idle: Bool) {
         p.curve(to: to, controlPoint1: NSPoint(x: (prev.x + mid.x) / 2, y: mid.y), controlPoint2: NSPoint(x: (to.x + mid.x) / 2, y: mid.y))
         prev = to
     }
-    let wisp = R(-8.6 - (idle ? 0 : 0.8 * sin(ph)), -5.6 + 1.2 * sin(ph + 1))
+    let wisp = R(-8.6 - (idle ? 0 : drift ? 0.4 * sin(ph) : 1.0 + 0.8 * sin(ph)), -5.6 + 1.2 * sin(ph + 1))   // the wisp streams out longer at a run
     p.curve(to: wisp, controlPoint1: R(-6.0, -6.6), controlPoint2: R(-7.4, -6.4))
     p.curve(to: R(-5.2, 0), controlPoint1: R(-7.0, -4.4), controlPoint2: R(-5.6, -2.6))
     p.close(); p.fill()
     // little arms reaching forward
-    let arm = idle ? 0 : 0.5 * sin(ph * 2)
+    let arm = idle ? 0 : (drift ? 0.25 : 0.5) * sin(ph * 2)
     line2(R(4.4, -0.6), R(7.0, 0.6 + arm), 1.5); line2(R(-4.0, -0.4), R(-5.8, 0.8 - arm), 1.3)
     // hollow eyes and a small round mouth
     NSGraphicsContext.current?.compositingOperation = .clear
-    oval(R(2.0, 3.2), 1.05, 1.35); oval(R(-0.6, 3.3), 0.9, 1.2)
+    if shut { shutEye(R(2.0, 3.2), 0.65, lean); shutEye(R(-0.6, 3.3), 0.55, lean) } else { oval(R(2.0, 3.2), 1.05, 1.35); oval(R(-0.6, 3.3), 0.9, 1.2) }
     oval(R(1.0, 0.9), 0.6, 0.75)
     NSGraphicsContext.current?.compositingOperation = .sourceOver
     ctx.endTransparencyLayer(); ctx.restoreGState()
@@ -1917,6 +2130,24 @@ func ghost(frame: Int, idle: Bool) {
 func memText(_ mb: Double?) -> String { guard let mb = mb else { return "-" }; return mb < 1024 ? "\(Int(mb.rounded())) MB" : String(format: "%.1f GB", mb / 1024) }
 func pct1(_ v: Double) -> String { String(format: "%.1f%%", v) }
 func tokText(_ n: Double) -> String { n < 1000 ? "\(Int(n))" : n < 1_000_000 ? "\(Int((n / 1000).rounded()))k" : String(format: "%.1fM", n / 1_000_000) }
+/** What delegation saved or cost, written like every other cost; a loss keeps its sign in front of the dollar. */
+func usdText(_ v: Double) -> String { (v <= -0.005 ? "-" : "") + String(format: "$%.2f", abs(v)) }
+/** The period the delegation figures cover: the day they were last reset, as month/day. */
+func sinceDay(_ ms: Double?) -> String {
+    guard let ms = ms else { return "전체 기간" }
+    let d = Calendar.current.dateComponents([.month, .day], from: Date(timeIntervalSince1970: ms / 1000))
+    return "\(d.month ?? 1)/\(d.day ?? 1)부터"
+}
+/** The model families that ran a session's subagents: "opus 4, sonnet 1". Empty when the CLI named none. */
+func familyText(_ d: Delegated) -> String { (d.families ?? []).map { "\($0.family) \($0.runs)" }.joined(separator: ", ") }
+/** The same figures as a detail page's fact: "4건, opus 4, 비용 $7.09". Without the word the amount read as money saved. */
+func delegatedLine(_ d: Delegated) -> String {
+    ["\(d.runs)건", familyText(d), d.costUsd.map { "비용 \(usdText($0))" } ?? ""].filter { !$0.isEmpty }.joined(separator: ", ")
+}
+func delegatedTip(_ d: Delegated) -> String {
+    let who = familyText(d), work = "이 세션이 서브에이전트에 맡긴 작업 \(d.runs)건" + (who.isEmpty ? "" : "(\(who))")
+    return d.costUsd.map { "\(work), 비용 \(usdText($0)). 세션 비용에 포함된 금액입니다" } ?? work
+}
 func sinceText(_ since: Double?, now: Double) -> String {
     guard let s = since else { return "" }
     let sec = max(0, Int((now - s) / 1000))
@@ -1971,8 +2202,26 @@ func replyLine(_ d: Detail?) -> String? {
     let plain = unmarked.replacingOccurrences(of: "(^|\\s)#{1,6}\\s", with: "$1", options: .regularExpression).trimmingCharacters(in: .whitespaces)
     return plain.isEmpty ? nil : plain
 }
-/** Working only because its programs are busy: the agent sits at its prompt. Every view says so in these words, not "입력 대기". */
-func runsByLoad(_ s: Session, _ phase: Phase) -> Bool { phase == .active && s.state != "busy" && s.state != "shell" && s.subagents == 0 }
+/**
+ * What a tile or a row calls the session's state. Its own agent may rest while its subagents, the sessions it started or its
+ * programs work: that is working, and the words say which. timed is false then: stateSince counts from when the agent came
+ * to rest, so it says nothing about how long the others have run. started: how many sessions it started are at work.
+ */
+func stateWords(_ s: Session, _ phase: Phase, started: Int = 0) -> (symbol: String, label: String, timed: Bool) {
+    let mark = stateMark(s)
+    // Its own agent waits for nothing, and a session it started waits for the user's answer.
+    if phase == .needsUser && !needsUser(s) { return ("hand.raised.fill", "띄운 세션 확인 대기", false) }
+    if !needsUser(s) && s.state != "busy" && s.state != "shell" && phase == .active {
+        if s.subagents > 0 { return ("person.2.fill", "서브에이전트 실행 중", false) }
+        return started > 0 ? ("arrow.turn.down.right", "띄운 세션 실행 중", false) : ("gearshape.2.fill", "프로그램 실행 중", false)
+    }
+    return (mark.symbol, mark.label, true)
+}
+/** The state and how long it has lasted, as the end of a list row says it. */
+func stateLine(_ s: Session, _ phase: Phase, started: Int = 0, now: Double) -> String {
+    let w = stateWords(s, phase, started: started), since = w.timed ? sinceText(s.stateSince, now: now) : ""
+    return since.isEmpty ? w.label : "\(w.label) \(since)"
+}
 /** The dot of a panel row. It follows the phase, the judgement the panel's title counts by; the agent's own state only tells rest from unknown. */
 func stateColor(_ s: Session, _ phase: Phase) -> Color {
     switch phase {
@@ -1992,22 +2241,20 @@ func agentDoing(_ a: AgentRun) -> (symbol: String, text: String) {
     let text = target.isEmpty ? toolName(p.tool) : "\(toolName(p.tool)) \(target)"
     return (toolSymbol(p.tool), calls.count > 1 ? "\(text) 외 \(calls.count - 1)개" : text)
 }
-func activity(_ s: Session, _ phase: Phase, now: Double) -> String {
+func activity(_ s: Session, _ phase: Phase, started: Int = 0, now: Double) -> String {
     var parts: [String] = []
-    let byLoad = runsByLoad(s, phase)
+    let words = stateWords(s, phase, started: started)
     if let m = s.modelName { parts.append(s.effort.map { "\(m) \($0)" } ?? m) } else if let e = s.effort { parts.append("effort \(e)") }
-    switch needsUser(s) ? "waiting" : byLoad ? "load" : s.state {
-    case "load": parts.append("프로그램 실행 중")
-    case "busy": parts.append(s.tools.isEmpty ? "작업 중" : (s.tools.count > 1 ? "\(s.tools[0]) 외 \(s.tools.count - 1)개 실행 중" : "\(s.tools[0]) 실행 중"))
-    case "idle": parts.append(phase == .active ? "작업 중" : "입력 대기")   // active here: its subagents still run
-    case "shell": parts.append("셸 명령 실행 중")
-    case "waiting": parts.append(waitingLabel(s).map { "확인 대기(\($0))" } ?? "확인 대기")
-    case nil: parts.append("상태 모름")
-    default: parts.append(s.state ?? "")
+    if !words.timed {
+        // The count goes inside the words here: "서브에이전트 실행 중, 서브에이전트 2개" said it twice.
+        parts.append(s.subagents > 0 ? "서브에이전트 \(s.subagents)개 실행 중" : started > 0 ? "띄운 세션 \(started)개 실행 중" : words.label)
+        return parts.joined(separator: ", ")
     }
+    if needsUser(s) { parts.append(waitingLabel(s).map { "\(words.label)(\($0))" } ?? words.label) }
+    else if s.state == "busy", let tool = s.tools.first { parts.append(s.tools.count > 1 ? "\(tool) 외 \(s.tools.count - 1)개 실행 중" : "\(tool) 실행 중") }
+    else { parts.append(words.label) }
     if s.subagents > 0 { parts.append("서브에이전트 \(s.subagents)개") }
-    // The state's time counts from when the agent came to rest, so it says nothing about how long the programs have run.
-    let d = byLoad ? "" : sinceText(s.stateSince, now: now); if !d.isEmpty { parts.append(d) }
+    let since = sinceText(s.stateSince, now: now); if !since.isEmpty { parts.append(since) }
     return parts.joined(separator: ", ")
 }
 
@@ -2053,7 +2300,7 @@ struct Badge: View {
     }
 }
 struct SessionRow: View {
-    let s: Session; let cpu: Double; let mem: Double; let now: Double; let phase: Phase
+    let s: Session; let cpu: Double; let mem: Double; let now: Double; let phase: Phase; var started = 0
     func word(_ t: String) -> Text { Text(t).font(.system(size: 10)).foregroundColor(.secondary) }
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
@@ -2065,7 +2312,7 @@ struct SessionRow: View {
             }
             HStack(spacing: 6) {
                 Circle().fill(stateColor(s, phase)).frame(width: 7, height: 7)
-                Text(activity(s, phase, now: now)).font(.system(size: 11.5)).foregroundColor(.secondary).lineLimit(1)
+                Text(activity(s, phase, started: started, now: now)).font(.system(size: 11.5)).foregroundColor(.secondary).lineLimit(1)
             }
             if s.context != nil || s.usage != nil {
                 HStack(spacing: 8) {
@@ -2466,6 +2713,8 @@ func splitRuleDate(_ text: String) -> (date: String?, body: String) {
     }
     return (first, String(rest))
 }
+/** A rule as the page shows it: without Markdown's bold marks, which plain text prints as they are. Backticks stay, they mark code. */
+func unbold(_ text: String) -> String { text.replacingOccurrences(of: "**", with: "") }
 struct RuleLine: View {
     @ObservedObject var book: RuleBook
     let id: String; let tag: String; let text: String
@@ -2482,12 +2731,12 @@ struct RuleLine: View {
                         Text(tag).font(.system(size: 11, weight: .semibold, design: .monospaced)).foregroundColor(.secondary)
                         if let d = splitRuleDate(text).date { Text(d.dropFirst(5)).font(.system(size: 9.5, design: .monospaced)).foregroundColor(.secondary).help(d) }
                     }.frame(width: 38, alignment: .leading)
-                    Text(splitRuleDate(text).body).font(.system(size: 12)).lineSpacing(2).multilineTextAlignment(.leading).fixedSize(horizontal: false, vertical: true).frame(maxWidth: .infinity, alignment: .leading)
+                    Text(unbold(splitRuleDate(text).body)).font(.system(size: 12)).lineSpacing(2).multilineTextAlignment(.leading).fixedSize(horizontal: false, vertical: true).frame(maxWidth: .infinity, alignment: .leading)
                     Image(systemName: open ? "chevron.up" : "ellipsis").font(.system(size: 11, weight: .semibold)).foregroundColor(.secondary).frame(width: 16, height: 16).help(open ? "접기" : "삭제 같은 동작 보기")
                 }.contentShape(Rectangle())
             }.buttonStyle(HoverStyle(radius: 6, grow: 4))
             if open {
-                if !detail.isEmpty { Text(detail).font(.system(size: 11)).foregroundColor(.secondary).fixedSize(horizontal: false, vertical: true).padding(.leading, 46).textSelection(.enabled) }
+                if !detail.isEmpty { Text(unbold(detail)).font(.system(size: 11)).foregroundColor(.secondary).fixedSize(horizontal: false, vertical: true).padding(.leading, 46).textSelection(.enabled) }
                 if !extra.isEmpty { Text(extra).font(.system(size: 10.5)).foregroundColor(.secondary).fixedSize(horizontal: false, vertical: true).padding(.leading, 46) }
                 if removeLabel != nil || second != nil {
                     HStack(spacing: 8) {
@@ -2657,7 +2906,11 @@ struct AgentLine: View {
                     Spacer(minLength: 4)
                     Text(sinceText(a.since, now: now)).font(.system(size: 10)).foregroundColor(secondary).fixedSize()
                 }
-                Text(agentDoing(a).text).font(.system(size: 11)).foregroundColor(secondary).lineLimit(1).truncationMode(.tail)
+                HStack(spacing: 6) {
+                    Text(agentDoing(a).text).font(.system(size: 11)).foregroundColor(secondary).lineLimit(1).truncationMode(.tail)
+                    Spacer(minLength: 4)
+                    if let t = a.tag { Text(t).font(.system(size: 10)).foregroundColor(secondary).lineLimit(1).fixedSize() }
+                }
             }
         }.help(tip)
     }
@@ -2735,7 +2988,7 @@ func compactionTip(_ n: Int) -> String { "이 세션에서 대화가 \(n)번 압
 func contextLine(_ c: Ctx) -> String { c.pct.map { "\(Int($0))% (\(tokText(c.tokens))" + (c.window.map { " / \(tokText($0)))" } ?? ")") } ?? tokText(c.tokens) }
 /** One session in full, opened by clicking its row. */
 struct SessionView: View {
-    let s: Session?; let cpu: Double; let mem: Double; let now: Double; let phase: Phase
+    let s: Session?; let cpu: Double; let mem: Double; let now: Double; let phase: Phase; var started = 0
     var off = false; var limit: CGFloat = 800; var still = false; var back: () -> Void = {}
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
@@ -2745,7 +2998,7 @@ struct SessionView: View {
                     VStack(alignment: .leading, spacing: 6) {
                         HStack(alignment: .firstTextBaseline, spacing: 7) { Badge(agent: s.agent); Text(s.label).font(.system(size: 15, weight: .semibold)).lineLimit(2).truncationMode(.tail).multilineTextAlignment(.leading).fixedSize(horizontal: false, vertical: true) }
                         if let c = s.cwd { Text(c).font(.system(size: 10.5, design: .monospaced)).foregroundColor(.secondary).lineLimit(1).truncationMode(.head).textSelection(.enabled) }
-                        HStack(spacing: 6) { Circle().fill(stateColor(s, phase)).frame(width: 7, height: 7); Text(activity(s, phase, now: now)).font(.system(size: 12)) }
+                        HStack(spacing: 6) { Circle().fill(stateColor(s, phase)).frame(width: 7, height: 7); Text(activity(s, phase, started: started, now: now)).font(.system(size: 12)) }
                         Divider().padding(.vertical, 2)
                         Fact(label: "모델", value: [s.modelName ?? s.model ?? "알 수 없음", s.effort.map { "effort \($0)" } ?? ""].filter { !$0.isEmpty }.joined(separator: ", "))
                         if let c = s.context { Fact(label: "컨텍스트", value: contextLine(c)) }
@@ -2754,6 +3007,7 @@ struct SessionView: View {
                             Fact(label: "토큰", value: tokenLine(u))
                             Fact(label: "비용", value: [u.costUsd.map { String(format: "$%.2f (정가 환산)", $0) } ?? "가격표 없음", u.requests.map { "요청 \(Int($0))회" } ?? ""].filter { !$0.isEmpty }.joined(separator: ", "))
                         }
+                        if let d = s.delegated, d.runs >= 1 { Fact(label: "위임", value: delegatedLine(d)) }
                         Fact(label: "자원", value: s.cpu == nil ? "측정 못 함" : "CPU \(pct1(cpu)) (기기 전체 기준), 메모리 \(memText(mem)), 프로세스 \(s.procs ?? 0)개")
                         Fact(label: "PID", value: String(s.pid))
                         Divider().padding(.vertical, 2)
@@ -2782,10 +3036,16 @@ struct Pal {
     var codex: Color { dark ? hex(0x199e70) : hex(0x1baf7a) }
     var left: Color { dark ? hex(0x9085e9) : hex(0x6250d6) }      // what ended sessions left running
     let warning = hex(0xfab219), critical = hex(0xd03b3b), good = hex(0x0ca30c)
+    // The same two steps for words and symbols. On the light surface the yellow came to 1.58:1 and on the dark one the red to
+    // 2.99:1, so the text that warns was the hardest to read. Bars keep the fill colours: a bar is large enough for them.
+    var warnInk: Color { dark ? warning : hex(0x8a5a00) }
+    var critInk: Color { dark ? hex(0xff7b72) : critical }
     /** The colour of a state. The agent's own colour stays on its badge; it never says how a session is doing. */
     func state(_ p: Phase) -> Color { p == .active ? good : p == .needsUser ? warning : neutral }
     func agent(_ a: String) -> Color { a == "codex" ? codex : claude }
 }
+/** The colour a word or a symbol takes for a colour that severity picked for a bar; any other colour as it is. */
+func ink(_ c: Color, _ pal: Pal) -> Color { c == pal.warning ? pal.warnInk : c == pal.critical ? pal.critInk : c }
 func spanText(_ from: Double?, _ to: Double?) -> String {
     guard let a = from, let b = to, b > a else { return "" }
     let sec = Int(b - a)
@@ -2918,21 +3178,38 @@ func longRest(_ s: Session, _ phase: Phase, now: Double) -> Bool {
 /** A session that another session started, in one line: they come in batches and each is small. */
 struct SubTile: View {
     let s: Session; let now: Double; let selected: Bool; let pal: Pal; let phase: Phase
-    var body: some View {
-        let tint = pal.agent(s.agent), mark = stateMark(s), edge = pal.state(phase)
-        let ink = longRest(s, phase, now: now) ? pal.text2 : pal.text
-        let status = runsByLoad(s, phase) ? "프로그램 실행 중" : "\(mark.label) \(sinceText(s.stateSince, now: now))"
-        HStack(spacing: 7) {
+    /** One layout of the line. status: the state in words, beside the mark that already shows it. whole: the name at its full width. */
+    func row(status: Bool, whole: Bool) -> some View {
+        let mark = stateWords(s, phase), edge = pal.state(phase)
+        let plain = longRest(s, phase, now: now) ? pal.text2 : pal.text
+        let name = Text(s.label).font(.system(size: 12, weight: .medium)).foregroundColor(plain).lineLimit(1)
+        return HStack(spacing: 7) {
             Image(systemName: "arrow.turn.down.right").font(.system(size: 10, weight: .semibold)).foregroundColor(pal.text2)
-            if phase == .active { LiveDot(color: edge) } else { Image(systemName: mark.symbol).font(.system(size: 10.5)).foregroundColor(phase == .idle ? pal.text2 : edge).frame(width: 12) }
+            if phase == .active { LiveDot(color: edge) } else { Image(systemName: mark.symbol).font(.system(size: 10.5)).foregroundColor(phase == .idle ? pal.text2 : ink(edge, pal)).frame(width: 12) }
             // Sessions started together share the front of their names and differ at the end, so the middle is what gives way.
-            Text(s.label).font(.system(size: 12, weight: .medium)).foregroundColor(ink).lineLimit(1).truncationMode(.middle)
+            if whole { name.fixedSize() } else { name.truncationMode(.middle) }
             Spacer(minLength: 4)
-            Text(status).font(.system(size: 10.5)).foregroundColor(pal.text2).lineLimit(1).fixedSize()
-            if let c = s.context { Text(c.pct.map { "\(Int($0))%" } ?? tokText(c.tokens)).font(.system(size: 11, weight: .medium)).monospacedDigit().foregroundColor(ink).fixedSize().help("컨텍스트") }
-            if let c = s.usage?.costUsd { Text(String(format: "$%.2f", c)).font(.system(size: 11, weight: .medium)).monospacedDigit().foregroundColor(pal.text).fixedSize() }
+            if status { Text(stateLine(s, phase, now: now)).font(.system(size: 10.5)).foregroundColor(pal.text2).lineLimit(1).fixedSize() }
+            if let c = s.context {
+                HStack(spacing: 3) {
+                    Text("컨텍스트").font(.system(size: 10)).foregroundColor(pal.text2)
+                    Text(c.pct.map { "\(Int($0))%" } ?? tokText(c.tokens)).font(.system(size: 11, weight: .medium)).monospacedDigit().foregroundColor(plain)
+                }.fixedSize()
+            }
+            if let c = s.usage?.costUsd { Text(String(format: "$%.2f", c)).font(.system(size: 11, weight: .medium)).monospacedDigit().foregroundColor(plain).fixedSize() }
             Button(action: { jump(to: s) }) { Image(systemName: "arrow.up.forward.app").font(.system(size: 12)).foregroundColor(pal.text2).frame(width: 22, height: 18).contentShape(Rectangle()) }
                 .buttonStyle(HoverStyle(radius: 5)).help("이 세션이 열려 있는 터미널로 이동")
+        }
+    }
+    var body: some View {
+        let tint = pal.agent(s.agent)
+        // The name is what tells a started session from its siblings. In the menu panel the state's words took the width and the
+        // name was cut down to its two ends, so the words leave first (the mark beside the name still shows the state) and
+        // only then is the name shortened.
+        ViewThatFits(in: .horizontal) {
+            row(status: true, whole: true)
+            row(status: false, whole: true)
+            row(status: false, whole: false)
         }.padding(.horizontal, 10).padding(.vertical, 8).frame(maxWidth: .infinity, alignment: .leading)
             .background(RoundedRectangle(cornerRadius: 9).fill(pal.tile)).overlay(RoundedRectangle(cornerRadius: 9).stroke(selected ? tint : Color.clear, lineWidth: 2)).contentShape(Rectangle())
     }
@@ -2942,45 +3219,67 @@ struct SessionTile: View {
     let s: Session; let cpu: Double; let mem: Double; let gpu: Double; let now: Double; let selected: Bool; let pal: Pal
     var use: Usage? = nil
     var phase: Phase = .active
+    var started = 0                 // sessions it started that are at work, for the state's words
     var work: [(name: String, w: Work)] = []
     var subs = 0, subsActive = 0    // sessions this one started, and how many of them are working
     var hasGpu = true               // false when the machine's GPU could not be read: its figure is "-"
     var pickAgent: ((AgentRun) -> Void)? = nil   // opens a subagent's page; nil in a capture
-    // A long rest dims the marks and mutes the title and the resource figures. The state's words and the warning colours
-    // stay as they are: fading the whole tile made the one mark that asks for attention the hardest to see.
+    // A long rest dims the marks and mutes the title, the last reply and the figures. The state's words and the warning
+    // colours stay as they are: fading the whole tile made the one mark that asks for attention the hardest to see.
     private var rested: Bool { longRest(s, phase, now: now) }
     private var faint: Double { rested ? 0.5 : 1 }
-    private var ink: Color { rested ? pal.text2 : pal.text }
-    /** One line of "what is running now": a white symbol on a filled square, then the words. */
-    func nowLine(_ symbol: String, _ fill: Color, _ text: String) -> some View {
-        HStack(spacing: 6) {
-            Image(systemName: symbol).font(.system(size: 10)).foregroundColor(.white).frame(width: 22, height: 22).background(RoundedRectangle(cornerRadius: 5).fill(fill)).opacity(faint)
-            Text(text).font(.system(size: 11.5)).foregroundColor(pal.text).lineLimit(1).truncationMode(.tail)
+    private var plain: Color { rested ? pal.text2 : pal.text }
+    /**
+     * One line of "what is running now": a symbol on a filled square, then the words. A coloured square means something runs
+     * now, so what was said last sits on the quiet well. White does not show on the yellow square nor on the well.
+     * whole: the text at its full width, for a ViewThatFits that has a shorter line to fall back on.
+     */
+    func nowLine(_ symbol: String, _ fill: Color, _ text: String, tail: String? = nil, whole: Bool = false) -> some View {
+        let mark = fill == pal.warning ? hex(0x1a1a19) : fill == pal.well ? pal.text2 : Color.white
+        let words = Text(text).font(.system(size: 11.5)).foregroundColor(plain).lineLimit(1)
+        return HStack(spacing: 6) {
+            Image(systemName: symbol).font(.system(size: 10)).foregroundColor(mark).frame(width: 22, height: 22).background(RoundedRectangle(cornerRadius: 5).fill(fill)).opacity(faint)
+            if whole { words.fixedSize() } else { words.truncationMode(.tail) }
             Spacer(minLength: 0)
+            // What ends the line is never cut: for a subagent it is the model the work was handed to.
+            if let t = tail { Text(t).font(.system(size: 10.5)).foregroundColor(pal.text2).lineLimit(1).fixedSize() }
         }
     }
-    /** One subagent as a "now" line. A button of its own when its page can be opened: it takes its clicks from the tile's Pressable. */
+    /**
+     * One subagent as a "now" line: what it was asked and what it does, or only what it was asked when both do not fit whole.
+     * Cut to the width, what it does came down to two or three letters. The tooltip always has both. A button of its own when
+     * its page can be opened: it takes its clicks from the tile's Pressable.
+     */
     @ViewBuilder func agentRow(_ a: AgentRun, _ tint: Color) -> some View {
-        let line = nowLine("person.fill", tint, "\(a.label): \(agentDoing(a).text)")
+        let both = "\(a.label): \(agentDoing(a).text)"
+        let line = ViewThatFits(in: .horizontal) {
+            nowLine("person.fill", tint, both, tail: a.tag, whole: true)
+            nowLine("person.fill", tint, a.label, tail: a.tag)
+        }
         if let pick = pickAgent {
-            Button(action: { pick(a) }) { line.contentShape(Rectangle()) }.buttonStyle(HoverStyle(radius: 5)).help("누르면 이 서브에이전트가 하는 일을 봅니다")
-        } else { line }
+            Button(action: { pick(a) }) { line.contentShape(Rectangle()) }.buttonStyle(HoverStyle(radius: 5)).help("\(both)\n누르면 이 서브에이전트가 하는 일을 봅니다")
+        } else { line.help(both) }
     }
     /** The compaction count, on the same scale as the context meter: muted text, then the palette's warning, then its critical colour. */
     func compactionMark(_ n: Int) -> some View {
         let tone = severity(Double(n), pal.text2, pal, warnAt: 2, critAt: 3).color
-        return Text("압축 \(n)").font(.system(size: 10, weight: .medium)).monospacedDigit().foregroundColor(tone).lineLimit(1).fixedSize().help(compactionTip(n))
+        return Text("압축 \(n)").font(.system(size: 10, weight: .medium)).monospacedDigit().foregroundColor(ink(tone, pal)).lineLimit(1).fixedSize().help(compactionTip(n))
     }
     func mini<V: View>(_ label: String, _ value: String, unit: String = "", compactions: Int? = nil, @ViewBuilder _ plot: () -> V) -> some View {
-        let figure = Text(value).font(.system(size: 15, weight: .semibold)), after = Text(unit).font(.system(size: 10))
-        return VStack(alignment: .leading, spacing: 3) {
+        // Smaller than the state's words above it: what the session is doing comes first, and what it uses comes after.
+        let figure = Text(value).font(.system(size: 12.5, weight: .medium)), after = Text(unit).font(.system(size: 10))
+        return VStack(alignment: .leading, spacing: 2) {
             Text(label).font(.system(size: 10)).foregroundColor(pal.text2)
             HStack(alignment: .firstTextBaseline, spacing: 5) {
-                Text("\(figure)\(after)").foregroundColor(ink).lineLimit(1).minimumScaleFactor(0.7)
+                Text("\(figure)\(after)").foregroundColor(plain).lineLimit(1).minimumScaleFactor(0.7)
                 if let n = compactions, n >= 1 { compactionMark(n) }
             }
-            plot().frame(height: 22)
+            plot().frame(height: 10)
         }.frame(maxWidth: .infinity, alignment: .leading)
+    }
+    /** CPU, memory or GPU as a bar in a colour of no meaning. Four bars in the agent's orange made every tile look like a warning; only the context bar has a colour now. */
+    func share(_ value: Double, _ tip: String) -> some View {
+        Meter(value: value, fill: pal.neutral, height: 4).opacity(faint).frame(maxHeight: .infinity, alignment: .center).help(tip)
     }
     /** How full the context is. Without a window size there is no ratio: the tokens, and that the size is not known, in place of a bar. */
     @ViewBuilder func contextMini(_ tint: Color) -> some View {
@@ -2988,27 +3287,25 @@ struct SessionTile: View {
             let sv = severity(p, tint, pal, warnAt: 80, critAt: 95)
             let cell = mini("컨텍스트", "\(Int(p))%", compactions: s.compactions) {
                 HStack(spacing: 5) {
-                    Meter(value: p / 100, fill: sv.color)
-                    if let sym = sv.symbol { Image(systemName: sym).font(.system(size: 10)).foregroundColor(sv.color) }
+                    Meter(value: p / 100, fill: sv.color, height: 4)
+                    if let sym = sv.symbol { Image(systemName: sym).font(.system(size: 10)).foregroundColor(ink(sv.color, pal)) }
                 }.opacity(sv.symbol == nil ? faint : 1).frame(maxHeight: .infinity, alignment: .center)
             }
             if c.borrowed == true { cell.help("같은 모델의 다른 세션이 보고한 창 크기로 계산했습니다") } else { cell }
         } else if let c = s.context {
-            // The tokens take the width the compaction count has beside a percentage, so the count goes under the note here.
+            // The bar's place holds one line, so the compaction count is in the tooltip here.
+            let n = s.compactions ?? 0
             mini("컨텍스트", tokText(c.tokens), unit: " 토큰") {
-                VStack(alignment: .leading, spacing: 0) {
-                    Text("창 크기 모름").font(.system(size: 10)).foregroundColor(pal.text2).lineLimit(1).fixedSize()
-                    if let n = s.compactions, n >= 1 { compactionMark(n) }
-                }.frame(maxHeight: .infinity, alignment: .top)
-            }
+                Text("창 크기 모름").font(.system(size: 10)).foregroundColor(pal.text2).lineLimit(1).fixedSize().frame(maxHeight: .infinity, alignment: .center)
+            }.help("창 크기를 몰라 비율을 내지 못했습니다" + (n >= 1 ? ". 압축 \(n)번" : ""))
         } else { mini("컨텍스트", "-", compactions: s.compactions) { Color.clear } }
     }
     /** A program's figures, each with its word. */
     func programFigures(_ w: Work, words: CGFloat) -> some View {
         HStack(spacing: 6) {
-            if w.gpu >= 0.01 { IconStat(value: pct1(w.gpu * 100), tip: "이 프로그램의 GPU", pal: pal, label: "GPU", words: words, tone: ink) }
-            if w.cpu >= 0.004 { IconStat(value: pct1(w.cpu * 100), tip: "이 프로그램의 CPU, 기기 전체 대비", pal: pal, label: "CPU", words: words, tone: ink) }
-            if w.mem >= 512 { IconStat(value: memText(w.mem), tip: "이 프로그램의 메모리", pal: pal, label: "메모리", words: words, tone: ink) }
+            if w.gpu >= 0.01 { IconStat(value: pct1(w.gpu * 100), tip: "이 프로그램의 GPU", pal: pal, label: "GPU", words: words, tone: plain) }
+            if w.cpu >= 0.004 { IconStat(value: pct1(w.cpu * 100), tip: "이 프로그램의 CPU, 기기 전체 대비", pal: pal, label: "CPU", words: words, tone: plain) }
+            if w.mem >= 512 { IconStat(value: memText(w.mem), tip: "이 프로그램의 메모리", pal: pal, label: "메모리", words: words, tone: plain) }
         }
     }
     /** One program the session runs, with its figures at the end of the line, or under the name when `under` is set. */
@@ -3035,18 +3332,30 @@ struct SessionTile: View {
             programRow(name, w, tint: tint, words: 10, under: figures > 1)
         }
     }
-    var body: some View {
-        let tint = pal.agent(s.agent), mark = stateMark(s)
-        let calls = Array((s.detail?.recent ?? []).suffix(12))
-        let pending = phase == .idle ? nil : inFlight(calls).first
-        let edge = pal.state(phase)
-        // A session whose agent sits at its prompt while its programs work is working: say so, not "waiting for input".
-        let byLoad = runsByLoad(s, phase)
-        // Why it waits for the user, when it says: that line comes first and leaves room for one more.
-        let reason = needsUser(s) ? waitingLabel(s) : nil
-        let waitRow = reason != nil
-        // Two rows of room. With no listed subagents this gives the same rows as before the list existed.
-        let runs: [AgentRun] = waitRow ? [] : (s.detail?.agents ?? [])
+    /** How the tile's processes are counted: under the session, and started apart from it. Nothing when the count is not known. */
+    @ViewBuilder var processStat: some View {
+        if let u = use, u.tree.n > 0 {
+            IconStat(value: u.detached.n > 0 ? "\(u.tree.n), 분리 \(u.detached.n)" : "\(u.tree.n)", tip: u.detached.n > 0 ? "세션 아래 프로세스 \(u.tree.n)개, 세션에서 떼어 띄운 프로세스 \(u.detached.n)개" : "세션 아래 프로세스 수", pal: pal, label: "프로세스", tone: plain)
+        } else if let n = s.procs { IconStat(value: "\(n)", tip: "세션 아래 프로세스 수", pal: pal, label: "프로세스", tone: plain) }
+    }
+    func jumpLink(words: Bool) -> some View {
+        Button(action: { jump(to: s) }) {
+            HStack(spacing: 3) { Image(systemName: "arrow.up.forward.app"); if words { Text("세션으로 이동") } }
+                .font(.system(size: 11, weight: .medium)).foregroundColor(pal.text2).lineLimit(1).fixedSize().padding(.horizontal, 6).frame(height: 20).contentShape(Rectangle())
+        }.buttonStyle(HoverStyle(radius: 5)).help("이 세션이 열려 있는 터미널로 이동")
+    }
+    func footRow(procs: Bool, words: Bool) -> some View {
+        HStack(spacing: 12) {
+            if let c = s.usage?.costUsd { Text(String(format: "$%.2f", c)).font(.system(size: 13, weight: .semibold)).monospacedDigit().foregroundColor(plain).fixedSize().help("이 세션의 비용, 정가 환산") }
+            if let d = s.delegated, d.runs >= 1 { IconStat(value: "\(d.runs)건", tip: delegatedTip(d), pal: pal, label: "누적 위임", tone: plain) }
+            if procs { processStat }
+            Spacer(minLength: 0)
+            jumpLink(words: words)
+        }
+    }
+    /** Which lines the tile's two rows go to: the tool call, the started sessions, how many subagents by name, their count, and how many programs. */
+    private struct Rows { let showPending, showSubs: Bool; let named: Int; let countLine: Bool; let programs: Int }
+    private func plan(_ runs: [AgentRun], pending: ToolCall?, waitRow: Bool) -> Rows {
         let agentCall = pending.map { $0.tool == "Agent" || $0.tool == "Task" } ?? false
         // The call that started the subagents says the same as their own lines, so it gives way to them.
         let showPending = pending != nil && !(agentCall && !runs.isEmpty)
@@ -3054,86 +3363,106 @@ struct SessionTile: View {
         let room = waitRow ? 0 : 2 - (showPending ? 1 : 0) - (showSubs ? 1 : 0)
         let named = runs.count <= room ? runs.count : max(0, room - 1)
         let countLine = !waitRow && (runs.isEmpty ? (s.subagents > 0 && pending == nil && subs == 0) : (runs.count > room && room >= 1))
-        let countText = named == 0 ? "서브에이전트 \(s.subagents)개 실행 중" : "서브에이전트 외 \(s.subagents - named)개"
         let programs = waitRow ? (pending == nil ? 1 : 0) : max(0, room - named - (countLine ? 1 : 0))
+        return Rows(showPending: showPending, showSubs: showSubs, named: named, countLine: countLine, programs: programs)
+    }
+    /** The tile's last line. When it is short of room the button's words go first, then the process count: the cost and the delegated runs are never cut. */
+    var foot: some View {
+        ViewThatFits(in: .horizontal) {
+            footRow(procs: true, words: true)
+            footRow(procs: true, words: false)
+            footRow(procs: false, words: false)
+        }
+    }
+    var body: some View {
+        let tint = pal.agent(s.agent)
+        let calls = Array((s.detail?.recent ?? []).suffix(12))
+        let pending = phase == .idle ? nil : inFlight(calls).first
+        let edge = pal.state(phase)
+        // A session whose agent sits at its prompt while its subagents or programs work is working: say so, not "waiting for input".
+        let words = stateWords(s, phase, started: started)
+        // Why it waits for the user, when it says: that line comes first and leaves room for one more.
+        let reason = needsUser(s) ? waitingLabel(s) : nil
+        let waitRow = reason != nil
+        // Two rows of room for these; the third is the reply's. With no listed subagents this gives the same rows as before the list existed.
+        let runs: [AgentRun] = waitRow ? [] : (s.detail?.agents ?? [])
+        // A call that runs a program the tile lists anyway says its name twice, and the program's line has its figures too:
+        // the call is left out, as long as the program does get a line in the rows that leaves.
+        let without = plan(runs, pending: nil, waitRow: waitRow)
+        let twice = pending.map { p in work.prefix(without.programs).contains { !$0.name.isEmpty && (p.target ?? "").hasPrefix($0.name) } } ?? false
+        let rows = twice ? without : plan(runs, pending: pending, waitRow: waitRow)
+        let named = rows.named
+        let countText = named == 0 ? "서브에이전트 \(s.subagents)개 실행 중" : "서브에이전트 외 \(s.subagents - named)개"
         let quiet = pending == nil && work.isEmpty && subs == 0 && s.subagents == 0 && !waitRow
         // The opening of its newest reply: under a resting session's name it says how the turn ended, and a working session
-        // shows it when its two rows are not both taken.
+        // shows it on the row its other two leave.
         let said = replyLine(s.detail)
-        let ownRows = (waitRow ? 1 : 0) + (showPending ? 1 : 0) + (showSubs ? 1 : 0)
-        let usedRows = ownRows + named + (countLine ? 1 : 0) + min(work.count, programs)
         let cpuText = s.cpu == nil && use == nil ? "-" : pct1(cpu)
         let memShown = s.cpu == nil && use == nil ? "-" : memText(mem)
         VStack(alignment: .leading, spacing: 10) {
             HStack(alignment: .firstTextBaseline, spacing: 7) {
-                Text(s.agent == "codex" ? "Codex" : "Claude").font(.system(size: 9.5, weight: .bold)).foregroundColor(.white).padding(.horizontal, 6).padding(.vertical, 2).background(Capsule().fill(tint)).fixedSize().opacity(faint)
+                Text(s.agent == "codex" ? "Codex" : "Claude").font(.system(size: 9.5, weight: .bold)).foregroundColor(rested ? pal.text2 : .white).padding(.horizontal, 6).padding(.vertical, 2).background(Capsule().fill(rested ? pal.well : tint)).fixedSize()
                 // A title is a prompt now: two lines, cut at the end. Two lines' room is always kept so every tile is the same height.
-                Text(s.label).font(.system(size: 13.5, weight: .semibold)).foregroundColor(ink).lineLimit(2, reservesSpace: true).truncationMode(.tail).multilineTextAlignment(.leading).help(s.fullName)
+                Text(s.label).font(.system(size: 13, weight: .semibold)).foregroundColor(plain).lineLimit(2, reservesSpace: true).truncationMode(.tail).multilineTextAlignment(.leading).help(s.fullName)
                 Spacer(minLength: 6)
             }
             HStack(spacing: 5) {
                 if phase == .active { LiveDot(color: edge) }
-                Image(systemName: byLoad ? "gearshape.2.fill" : mark.symbol).font(.system(size: 11)).foregroundColor(phase == .idle ? pal.text2 : edge)
-                Text(byLoad ? "프로그램 실행 중" : mark.label).font(.system(size: 11.5, weight: phase == .idle ? .medium : .semibold)).foregroundColor(pal.text)
-                Text(sinceText(s.stateSince, now: now)).font(.system(size: 11)).foregroundColor(pal.text2)
+                Image(systemName: words.symbol).font(.system(size: 13)).foregroundColor(phase == .idle ? pal.text2 : ink(edge, pal))
+                // The largest words on the tile. The model at the end of the line gives way to them, never the other way round.
+                Text(words.label).font(.system(size: 14, weight: .semibold)).foregroundColor(pal.text).lineLimit(1).fixedSize()
+                if words.timed { Text(sinceText(s.stateSince, now: now)).font(.system(size: 11.5)).foregroundColor(pal.text2).lineLimit(1).fixedSize() }
                 Spacer(minLength: 4)
                 Text([s.modelName ?? "", s.effort ?? ""].filter { !$0.isEmpty }.joined(separator: " ")).font(.system(size: 11)).foregroundColor(pal.text2).lineLimit(1)
             }
             HStack(alignment: .top, spacing: 12) {
                 contextMini(tint)
                 // Each bar is this session's share of the whole machine, the same scale on every tile. The session's own trend is in its detail.
-                mini("CPU", cpuText) { Meter(value: cpu / 100, fill: tint).opacity(faint).frame(maxHeight: .infinity, alignment: .center).help("막대는 기기 전체 CPU에서 이 세션이 쓰는 몫입니다") }
-                mini("메모리", memShown) { Meter(value: mem / RAM_MB, fill: tint).opacity(faint).frame(maxHeight: .infinity, alignment: .center).help("막대는 기기 메모리 \(Int((RAM_MB / 1024).rounded())) GB에서 이 세션이 쓰는 몫입니다") }
-                mini("GPU", hasGpu ? pct1(gpu * 100) : "-") { Meter(value: hasGpu ? gpu : 0, fill: tint).opacity(faint).frame(maxHeight: .infinity, alignment: .center).help("막대는 GPU 시간에서 이 세션이 쓰는 몫입니다") }
+                mini("CPU", cpuText) { share(cpu / 100, "막대는 기기 전체 CPU에서 이 세션이 쓰는 몫입니다") }
+                mini("메모리", memShown) { share(mem / RAM_MB, "막대는 기기 메모리 \(Int((RAM_MB / 1024).rounded())) GB에서 이 세션이 쓰는 몫입니다") }
+                mini("GPU", hasGpu ? pct1(gpu * 100) : "-") { share(hasGpu ? gpu : 0, "막대는 GPU 시간에서 이 세션이 쓰는 몫입니다") }
             }
             // What is running now: why it waits for the user, the tool call in flight, its subagents and the heaviest programs.
             // A resting session shows how its last turn ended (the opening of its reply) and its last calls instead.
             VStack(alignment: .leading, spacing: 4) {
                 if let r = reason { nowLine("hand.raised.fill", pal.warning, r) }
-                if showPending, let p = pending {
+                if rows.showPending, let p = pending {
                     HStack(spacing: 6) {
                         ToolIcon(c: p, tint: tint, pal: pal).opacity(faint)
                         Text((p.target ?? "").isEmpty ? toolName(p.tool) : (p.target ?? "")).font(.system(size: 11.5)).foregroundColor(pal.text).lineLimit(1).truncationMode(.tail)
                         Spacer(minLength: 0)
                     }
                 }
-                if showSubs {
+                if rows.showSubs {
                     HStack(spacing: 6) {
-                        Image(systemName: "arrow.turn.down.right").font(.system(size: 10, weight: .bold)).foregroundColor(.white).frame(width: 22, height: 22).background(RoundedRectangle(cornerRadius: 5).fill(subsActive > 0 ? tint : pal.well)).opacity(faint)
+                        Image(systemName: "arrow.turn.down.right").font(.system(size: 10, weight: .bold)).foregroundColor(subsActive > 0 ? .white : pal.text2).frame(width: 22, height: 22).background(RoundedRectangle(cornerRadius: 5).fill(subsActive > 0 ? tint : pal.well)).opacity(faint)
                         Text("띄운 세션 \(subs)개").font(.system(size: 11.5, weight: .medium)).foregroundColor(pal.text)
                         Spacer(minLength: 4)
                         Text("작업 중 \(subsActive)").font(.system(size: 11.5, weight: .medium)).monospacedDigit().foregroundColor(pal.text)
                     }
                 }
                 ForEach(Array(runs.prefix(named))) { a in agentRow(a, tint) }
-                if countLine { nowLine("person.2.fill", tint, countText) }
-                ForEach(Array(work.prefix(programs).enumerated()), id: \.offset) { _, it in
+                if rows.countLine { nowLine("person.2.fill", tint, countText) }
+                ForEach(Array(work.prefix(rows.programs).enumerated()), id: \.offset) { _, it in
                     program(it.name, it.w, tint: tint)
                 }
                 if quiet && phase == .active && s.state == "busy" {
                     nowLine("ellipsis.bubble.fill", tint, "응답을 쓰는 중")
-                    if let t = said { nowLine("text.bubble.fill", tint, t).help(t) }
+                    if let t = said { nowLine("text.bubble.fill", pal.well, t).help(t) }
                 } else if quiet {
-                    if let t = said { nowLine("text.bubble.fill", tint, t).help(t) }
+                    if let t = said { nowLine("text.bubble.fill", pal.well, t).help(t) }
                     HStack(spacing: 4) {
                         if calls.isEmpty && said == nil { Text(s.detail == nil ? " " : "최근 도구 호출 없음").font(.system(size: 10.5)).foregroundColor(pal.text2).frame(height: 22) }
                         ForEach(Array(calls.enumerated()), id: \.offset) { _, c in ToolIcon(c: c, tint: tint, pal: pal).opacity(faint) }
                         Spacer(minLength: 0)
                     }
-                } else if usedRows < 2, let t = said {
-                    nowLine("text.bubble.fill", tint, t).help(t)
+                } else if let t = said {
+                    // A program with its figures under its name is taller than a row. One such row still leaves the reply its place, its
+                    // square reaching a little into the gap below; after two it would lie over the cost, so there it gives way.
+                    ViewThatFits(in: .vertical) { nowLine("text.bubble.fill", pal.well, t).help(t).frame(height: 14, alignment: .top); Color.clear.frame(height: 0) }
                 }
-            }.frame(height: 48, alignment: .top)
-            HStack(spacing: 12) {
-                if let c = s.usage?.costUsd { Text(String(format: "$%.2f", c)).font(.system(size: 13, weight: .semibold)).monospacedDigit().foregroundColor(pal.text).fixedSize().help("이 세션의 비용, 정가 환산") }
-                if let u = use, u.tree.n > 0 {
-                    IconStat(value: u.detached.n > 0 ? "\(u.tree.n), 분리 \(u.detached.n)" : "\(u.tree.n)", tip: u.detached.n > 0 ? "세션 아래 프로세스 \(u.tree.n)개, 세션에서 떼어 띄운 프로세스 \(u.detached.n)개" : "세션 아래 프로세스 수", pal: pal, label: "프로세스", tone: ink)
-                } else if let n = s.procs { IconStat(value: "\(n)", tip: "세션 아래 프로세스 수", pal: pal, label: "프로세스", tone: ink) }
-                Spacer(minLength: 0)
-                Button(action: { jump(to: s) }) {
-                    HStack(spacing: 3) { Image(systemName: "arrow.up.forward.app"); Text("세션으로 이동") }.font(.system(size: 11, weight: .medium)).foregroundColor(pal.text2).lineLimit(1).fixedSize().padding(.horizontal, 6).frame(height: 20).contentShape(Rectangle())
-                }.buttonStyle(HoverStyle(radius: 5)).help("이 세션이 열려 있는 터미널로 이동")
-            }
+            }.frame(height: 74, alignment: .top)
+            foot
         }.padding(12).padding(.leading, 5).frame(maxWidth: .infinity, alignment: .topLeading)
             .background(RoundedRectangle(cornerRadius: 12).fill(pal.tile))
             .overlay(alignment: .leading) { if phase != .idle { Capsule().fill(edge).frame(width: 4).padding(.vertical, 12).padding(.leading, 5) } }
@@ -3205,7 +3534,7 @@ struct DashboardView: View {
     init(model: Model, ui: DashUI = DashUI(), still: Bool = false, preselect: Int? = nil, agent: String? = nil, width: CGFloat = 1480, lit: Int? = nil, cleaning: Bool = false, detail: Bool? = nil) { self.model = model; self.ui = ui; self.still = still; self.stillWidth = width; self.lit = lit; self.forcedDetail = detail; if cleaning { let ids = model.leftoverItems.map { $0.id }.filter { !model.leftoverShared.contains($0) }; let busy = model.leftoverBusy(ids); _cleaning = State(initialValue: true); _busyLeft = State(initialValue: busy); _picked = State(initialValue: Set(ids.filter { !busy.contains($0) })) }; _selected = State(initialValue: preselect); if let p = preselect, let a = agent { _agentPick = State(initialValue: AgentPick(pid: p, id: a)) } }
     func key(_ c: Color, _ t: String, _ pal: Pal) -> some View { HStack(spacing: 3) { Circle().fill(c).frame(width: 6, height: 6); Text(t).font(.system(size: 10)).foregroundColor(pal.text2).lineLimit(1) } }
     func chip(_ symbol: String, _ color: Color, _ text: String, _ pal: Pal) -> some View {
-        HStack(spacing: 4) { Image(systemName: symbol).font(.system(size: 10)).foregroundColor(color).frame(width: 13); Text(text).font(.system(size: 11, weight: .medium)).foregroundColor(pal.text) }.lineLimit(1).fixedSize()
+        HStack(spacing: 4) { Image(systemName: symbol).font(.system(size: 10)).foregroundColor(ink(color, pal)).frame(width: 13); Text(text).font(.system(size: 11, weight: .medium)).foregroundColor(pal.text) }.lineLimit(1).fixedSize()
     }
     /** Who uses the machine's CPU: the whole figure, and its parts by owner. The band and the detail tiles both read this. */
     func cpuSplit(_ snap: Snapshot, _ pal: Pal) -> (total: Double, parts: [Part]) {
@@ -3222,7 +3551,7 @@ struct DashboardView: View {
         parts.append(Part(id: "시스템", value: max(0, all - cpuCl - cpuCx - cpuLeft - cpuOther), color: pal.system))
         return (all, parts)
     }
-    /** The same for memory, in MB. */
+    /** The same for memory, in MB. What the kernel and other accounts hold is the system part; without it the bar fell short of the title's figure. */
     func memSplit(_ snap: Snapshot, _ pal: Pal) -> (total: Double, parts: [Part]) {
         let cl = snap.sessions.filter { $0.agent != "codex" }, cx = snap.sessions.filter { $0.agent == "codex" }
         let memCl = cl.reduce(0) { $0 + model.memOf($1) }, memCx = cx.reduce(0) { $0 + model.memOf($1) }, memLeft = model.leftover.mem
@@ -3230,7 +3559,10 @@ struct DashboardView: View {
         if !cx.isEmpty { parts.append(Part(id: "Codex 세션", value: memCx, color: pal.codex)) }
         parts.append(Part(id: "끝난 세션이 남긴 것", value: memLeft, color: pal.left))
         parts.append(Part(id: "다른 프로그램", value: model.others.reduce(0) { $0 + $1.mem }, color: pal.neutral))
-        return (model.sysMemMb ?? 0, parts)
+        // The programs' footprints can add up to more than is in use (compressed and swapped pages): then nothing is left over.
+        let all = model.sysMemMb ?? 0
+        parts.append(Part(id: "시스템", value: max(0, all - parts.reduce(0) { $0 + $1.value }), color: pal.system))
+        return (all, parts)
     }
     /** The GPU split the same way as CPU and memory: who is on it, and what is left over. */
     func gpuSplit(_ snap: Snapshot, _ pal: Pal) -> (total: Double, parts: [Part]) {
@@ -3276,15 +3608,9 @@ struct DashboardView: View {
         let gap = sp.total - model.gpuLines(snap.sessions, max: .max).reduce(0) { $0 + $1.share } * 100
         if model.gpuReady && gap >= 5 { top.append(Top(id: "gap", name: "프로세스별로 잴 수 없는 몫", value: gap, color: pal.neutral)) }
         return machineTile(title: "GPU", total: pct1(sp.total), sub: "기기 전체", parts: sp.parts, scale: 100, fmt: { pct1($0) }, top: top,
-                           tip: "전체 값은 GPU 장치의 사용률이고 이름별 값은 각 프로그램이 GPU를 쓴 시간의 비율입니다. 재는 방식이 달라 합이 조금 어긋날 수 있습니다", pal: pal)
-    }
-    struct Counts { var active = 0, mains = 0, user = 0, idle = 0, subs = 0 }
-    /** How many main sessions work, wait for the user or rest, and how many sessions they started. Every place that says it reads this one count. */
-    func counts(_ snap: Snapshot) -> Counts {
-        let mainOnes = snap.sessions.filter { model.parentSession[$0.pid] == nil }
-        // A main session counts as working while a session it started works: the list on the right says the same.
-        let phases = mainOnes.map { s in model.mainPhase(s, subs: snap.sessions.filter { model.parentSession[$0.pid] == s.pid }) }
-        return Counts(active: phases.filter { $0 == .active }.count, mains: mainOnes.count, user: phases.filter { $0 == .needsUser }.count, idle: phases.filter { $0 == .idle }.count, subs: snap.sessions.count - mainOnes.count)
+                           tip: "전체 값은 GPU 장치의 사용률이고 이름별 값은 각 프로그램이 GPU를 쓴 시간의 비율입니다. 재는 방식이 달라 합이 조금 어긋날 수 있습니다",
+                           // Before the first measurement nothing is charged to anyone yet: an empty list is not "no one uses it".
+                           none: model.gpuReady ? "지금 쓰는 곳이 없습니다" : "쓰는 곳을 재는 중입니다", pal: pal)
     }
     /** One tile of the band: 58 pt high on the same plate as every tile. `grow` lets it take the width the others leave. */
     func bandTile<V: View>(_ pal: Pal, width: CGFloat? = nil, grow: Bool = false, @ViewBuilder _ content: () -> V) -> some View {
@@ -3295,8 +3621,9 @@ struct DashboardView: View {
             .background(RoundedRectangle(cornerRadius: 10).fill(pal.tile))
     }
     func bandLabel(_ text: String, _ pal: Pal) -> some View { Text(text).font(.system(size: 10.5)).foregroundColor(pal.text2).fixedSize() }
-    func sessionsTile(_ snap: Snapshot, _ pal: Pal) -> some View {
-        let n = counts(snap)
+    /** short: without the count of started sessions, the chip the band can best do without when it is short of room. */
+    func sessionsTile(_ snap: Snapshot, _ pal: Pal, short: Bool = false) -> some View {
+        let n = model.counts(snap)
         return bandTile(pal, grow: true) {
             bandLabel("작업 중인 세션", pal)
             HStack(spacing: 7) {
@@ -3305,7 +3632,7 @@ struct DashboardView: View {
                 Text("/ \(n.mains)").font(.system(size: 12)).foregroundColor(pal.text2).fixedSize()
                 if n.user > 0 { chip("hand.raised.fill", pal.warning, "확인 대기 \(n.user)", pal) }
                 if n.idle > 0 { chip("pause.circle", pal.text2, "입력 대기 \(n.idle)", pal) }
-                if n.subs > 0 { chip("arrow.turn.down.right", pal.text2, "띄운 세션 \(n.subs)", pal) }
+                if n.subs > 0 && !short { chip("arrow.turn.down.right", pal.text2, "띄운 세션 \(n.subs)", pal) }
             }
         }
     }
@@ -3315,14 +3642,15 @@ struct DashboardView: View {
     func resourceTile(_ title: String, _ value: String, _ parts: [Part], scale: Double, fmt: (Double) -> String, fixed: Bool, fill: Double? = nil, note: String? = nil, level: (color: Color, symbol: String?)? = nil, _ pal: Pal) -> some View {
         let sum = parts.reduce(0) { $0 + $1.value }
         let over = fill.map { $0 > 0 && sum > $0 * 1.02 } ?? false
+        let figure = level.map { ink($0.color, pal) } ?? pal.text
         let lines = ["누르면 나눠 쓰는 몫과 많이 쓰는 곳을 펼칩니다"] + parts.map { "\($0.id) \(fmt($0.value))" } + (over ? ["점유량 합계 \(fmt(sum)), 압축과 스왑 포함"] : [])
         let tip = (lines + (note.map { [$0] } ?? [])).joined(separator: "\n")
         return bandTile(pal, width: fixed ? 118 : nil, grow: !fixed) {
             HStack(spacing: 4) {
                 Text(title).font(.system(size: 10.5)).foregroundColor(pal.text2).fixedSize()
                 Spacer(minLength: 4)
-                if let sym = level?.symbol { Image(systemName: sym).font(.system(size: 10)).foregroundColor(level?.color) }
-                Text(value).font(.system(size: 13, weight: .semibold)).monospacedDigit().foregroundColor(level?.color ?? pal.text).fixedSize()
+                if let sym = level?.symbol { Image(systemName: sym).font(.system(size: 10)).foregroundColor(figure) }
+                Text(value).font(.system(size: 13, weight: .semibold)).monospacedDigit().foregroundColor(figure).fixedSize()
             }
             splitBar(parts, scale: scale, height: 6, fill: fill, pal).padding(.top, 3)
         }.help(tip)
@@ -3349,7 +3677,7 @@ struct DashboardView: View {
                     VStack(alignment: .leading, spacing: 3) {
                         HStack(spacing: 4) {
                             Text(windowName(w)).font(.system(size: 11.5, weight: .medium)).foregroundColor(pal.text).fixedSize()
-                            if let sym = sv.symbol { Image(systemName: sym).font(.system(size: 10)).foregroundColor(sv.color) }
+                            if let sym = sv.symbol { Image(systemName: sym).font(.system(size: 10)).foregroundColor(ink(sv.color, pal)) }
                             Spacer(minLength: 4)
                             Text("\(Int(w.usedPct.rounded()))%").font(.system(size: 13, weight: .semibold)).monospacedDigit().foregroundColor(pal.text).fixedSize()
                         }
@@ -3365,8 +3693,21 @@ struct DashboardView: View {
         var tip = "실행 중인 세션 \(snap.sessions.count)개 합계입니다. 구독 청구액이 아니라 쓴 토큰을 정가로 환산한 값입니다"
         if costUp > 0.005 { tip += "\n" + String(format: "%@ 동안 +$%.2f", span, costUp) }
         return bandTile(pal) {
-            bandLabel("세션 비용, 정가 환산", pal)
+            bandLabel("실행 중 세션 비용(정가)", pal)
             Text(snap.totals.costUsd.map { String(format: "$%.2f", $0) } ?? "-").font(.system(size: 15, weight: .semibold)).monospacedDigit().foregroundColor(pal.text).fixedSize()
+        }.help(tip)
+    }
+    /** What delegation saved, since when and over how many runs; the tooltip has it by model change, with what the same work cost. */
+    func savedTile(_ r: RoutingSum, _ pal: Pal) -> some View {
+        let pairs = (r.pairs ?? []).map { "\($0.from)→\($0.to) \($0.runs)건 \(usdText($0.usd))" }
+        let spent = r.spentUsd.map { ["같은 작업에 실제로 쓴 비용 \(usdText($0))"] } ?? []
+        let tip = (["더 싼 모델에 맡겨 아낀 금액입니다(정가 환산)"] + pairs + spent).joined(separator: "\n")
+        return bandTile(pal) {
+            bandLabel("위임 절감, \(sinceDay(r.since))", pal)
+            HStack(alignment: .firstTextBaseline, spacing: 6) {
+                Text(usdText(r.savedUsd)).font(.system(size: 15, weight: .semibold)).monospacedDigit().foregroundColor(pal.text).fixedSize()
+                Text("\(r.runs)건").font(.system(size: 11.5)).monospacedDigit().foregroundColor(pal.text2).fixedSize()
+            }
         }.help(tip)
     }
     func rankTile(_ st: Standing, _ pal: Pal) -> some View {
@@ -3384,17 +3725,33 @@ struct DashboardView: View {
     }
     /**
      * One thin band instead of the big machine and summary tiles: what the sessions are doing, the machine as three small
-     * bars, the account limits, the cost and the ranking. The first row that fits the width wins, and the last one wraps.
+     * bars, the account limits, the cost, what delegation saved and the ranking. The first row that fits the width wins. The
+     * ranking leaves first, then the cost, then the count of started sessions; what delegation saved stays until only the
+     * limits are left, since it is the figure this tool exists for. An account with two limit windows lost it at the wide
+     * size when it left before the cost. Where the limits do not fit at all it comes back, for there is room beside the
+     * machine. The last row wraps.
      */
     func band(_ snap: Snapshot, _ pal: Pal) -> some View {
-        let sessions = sessionsTile(snap, pal), cost = costTile(snap, pal)
+        ViewThatFits(in: .horizontal) {
+            bandRow(snap, pal, limits: true, cost: true, saved: true, rank: true)
+            bandRow(snap, pal, limits: true, cost: true, saved: true, rank: false)
+            bandRow(snap, pal, limits: true, cost: false, saved: true, rank: false)
+            bandRow(snap, pal, limits: true, cost: false, saved: true, rank: false, short: true)
+            bandRow(snap, pal, limits: true, cost: false, saved: false, rank: false, short: true)
+            bandRow(snap, pal, limits: false, cost: false, saved: true, rank: false, short: true)
+            bandRow(snap, pal, limits: false, cost: false, saved: false, rank: false, short: true)
+            VStack(spacing: 8) { sessionsTile(snap, pal); resources(snap, pal, fixed: false) }
+        }
+    }
+    func bandRow(_ snap: Snapshot, _ pal: Pal, limits: Bool, cost: Bool, saved: Bool, rank: Bool, short: Bool = false) -> some View {
         let hasLimits = !(snap.usage?.claude?.windows ?? []).isEmpty
-        return ViewThatFits(in: .horizontal) {
-            HStack(spacing: 8) { sessions; resources(snap, pal, fixed: true); if hasLimits { limitsTile(snap, pal) }; cost; if let st = snap.standing { rankTile(st, pal) } }
-            HStack(spacing: 8) { sessions; resources(snap, pal, fixed: true); if hasLimits { limitsTile(snap, pal) }; cost }
-            HStack(spacing: 8) { sessions; resources(snap, pal, fixed: true); if hasLimits { limitsTile(snap, pal) } }
-            HStack(spacing: 8) { sessions; resources(snap, pal, fixed: true) }
-            VStack(spacing: 8) { sessions; resources(snap, pal, fixed: false) }
+        return HStack(spacing: 8) {
+            sessionsTile(snap, pal, short: short)
+            resources(snap, pal, fixed: true)
+            if limits && hasLimits { limitsTile(snap, pal) }
+            if cost { costTile(snap, pal) }
+            if saved, let r = snap.routing { savedTile(r, pal) }
+            if rank, let st = snap.standing { rankTile(st, pal) }
         }
     }
     /** Trends at a size and with the labels that let them be read: the machine against the sessions, for CPU, memory and GPU. */
@@ -3503,7 +3860,7 @@ struct DashboardView: View {
             }
             Text(s.label).font(.system(size: 15, weight: .semibold)).lineLimit(2).truncationMode(.tail).multilineTextAlignment(.leading).fixedSize(horizontal: false, vertical: true)
             if let c = s.cwd { Text(c).font(.system(size: 10.5, design: .monospaced)).foregroundColor(pal.text2).lineLimit(1).truncationMode(.head) }
-            Text(activity(s, model.phase(s), now: snap.at)).font(.system(size: 12)).fixedSize(horizontal: false, vertical: true)
+            Text(activity(s, model.shown(s).phase, started: model.shown(s).started, now: snap.at)).font(.system(size: 12)).fixedSize(horizontal: false, vertical: true)
             Divider().padding(.vertical, 2)
             if let c = s.context { Fact(label: "컨텍스트", value: contextLine(c)) }
             if let n = s.compactions, n >= 1 { Fact(label: "압축", value: "\(n)번") }
@@ -3511,6 +3868,7 @@ struct DashboardView: View {
                 Fact(label: "토큰", value: tokenLine(u))
                 Fact(label: "비용", value: [u.costUsd.map { String(format: "$%.2f (정가 환산)", $0) } ?? "가격표 없음", u.requests.map { "요청 \(Int($0))회" } ?? ""].filter { !$0.isEmpty }.joined(separator: ", "))
             }
+            if let d = s.delegated, d.runs >= 1 { Fact(label: "위임", value: delegatedLine(d)) }
             if let u = model.usage[s.pid], u.detached.n > 0 {
                 Fact(label: "분리 실행", value: u.names.sorted { $0.value.mem > $1.value.mem }.prefix(4).map { "\($0.key) \(memText($0.value.mem))" }.joined(separator: ", "))
             }
@@ -3538,7 +3896,13 @@ struct DashboardView: View {
     func doingNow(_ s: Session) -> String? {
         if needsUser(s) { return waitingLabel(s).map { "확인을 기다리는 중: \($0)" } ?? "확인을 기다리는 중" }
         let ask = s.detail?.prompt?.text.split(whereSeparator: \.isNewline).first.map { String($0).trimmingCharacters(in: .whitespaces) }
-        if model.phase(s) == .idle { return ask.map { "입력 대기 중, 마지막 요청: \($0)" } ?? "입력 대기 중" }
+        if model.phase(s) == .idle {
+            // Resting itself, it is described by the sessions it started, as its tile is.
+            let (ph, started) = model.shown(s)
+            if ph == .active { return "띄운 세션 \(started)개 실행 중" }
+            if ph == .needsUser { return "띄운 세션이 확인을 기다리는 중" }
+            return ask.map { "입력 대기 중, 마지막 요청: \($0)" } ?? "입력 대기 중"
+        }
         if let p = inFlight(s.detail?.recent).first { return p.target.map { "\(p.tool): \($0)" } ?? p.tool }
         if let a = ask { return "요청: \(a)" }
         return s.tools.first
@@ -3564,17 +3928,18 @@ struct DashboardView: View {
      * One machine resource: the total, a thin bar split by who is using it with its legend, and the largest users by name.
      * fill: what is really in use when the parts can add up to more (see splitBar); a line under the legend then gives their sum.
      */
-    func machineTile(title: String, total: String, sub: String, parts: [Part], scale: Double, fmt: @escaping (Double) -> String, top: [Top], tip: String, fill: Double? = nil, note: String? = nil, level: (color: Color, symbol: String?)? = nil, pal: Pal) -> some View {
+    func machineTile(title: String, total: String, sub: String, parts: [Part], scale: Double, fmt: @escaping (Double) -> String, top: [Top], tip: String, fill: Double? = nil, note: String? = nil, level: (color: Color, symbol: String?)? = nil, none: String = "지금 쓰는 곳이 없습니다", pal: Pal) -> some View {
         let topMax = max(top.map { $0.value }.max() ?? 0, 0.000001)
         let sum = parts.reduce(0) { $0 + $1.value }
         let over = fill.map { $0 > 0 && sum > $0 * 1.02 } ?? false
+        let figure = level.map { ink($0.color, pal) } ?? pal.text
         // The figure, bar and legend take a fixed narrow column, so every remaining point of width goes to the names of the largest users.
         return HStack(alignment: .top, spacing: 14) {
             VStack(alignment: .leading, spacing: 6) {
                 Text(title).font(.system(size: 11)).foregroundColor(pal.text2)
                 HStack(alignment: .firstTextBaseline, spacing: 6) {
-                    Text(total).font(.system(size: 26, weight: .semibold)).foregroundColor(level?.color ?? pal.text).lineLimit(1).fixedSize()
-                    if let sym = level?.symbol { Image(systemName: sym).font(.system(size: 14)).foregroundColor(level?.color) }
+                    Text(total).font(.system(size: 26, weight: .semibold)).foregroundColor(figure).lineLimit(1).fixedSize()
+                    if let sym = level?.symbol { Image(systemName: sym).font(.system(size: 14)).foregroundColor(figure) }
                     Text(sub).font(.system(size: 11)).foregroundColor(pal.text2).lineLimit(1)
                 }
                 splitBar(parts, scale: scale, height: 8, fill: fill, pal)
@@ -3593,7 +3958,7 @@ struct DashboardView: View {
             }.frame(width: 196, alignment: .topLeading)
             VStack(alignment: .leading, spacing: 3) {
                 Text("많이 쓰는 곳").font(.system(size: 10)).foregroundColor(pal.text2).padding(.leading, 6)
-                if top.isEmpty { Text("지금 쓰는 곳이 없습니다").font(.system(size: 11)).foregroundColor(pal.text2).padding(.leading, 6) }
+                if top.isEmpty { Text(none).font(.system(size: 11)).foregroundColor(pal.text2).padding(.leading, 6) }
                 ForEach(top) { t in
                     // The bar is the row's own background, so it costs the name no width. Under the name come what in that
                     // session is using it and what the session is doing: a figure next to a bare name answers nothing.
@@ -3660,8 +4025,8 @@ struct DashboardView: View {
                 }.help("Claude 세션이 띄웠고 그 세션이 끝난 뒤에도 돌고 있는 프로세스입니다")
                 if !cleanNote.isEmpty { Text(cleanNote).font(.system(size: 11)).foregroundColor(pal.text2).lineLimit(1) }
                 Spacer(minLength: 4)
-                IconStat(symbol: "cpu", value: pct1(model.leftover.cpu * 100), tip: "CPU 합계", pal: pal)
-                IconStat(symbol: "memorychip", value: memText(model.leftover.mem), tip: "메모리 합계", pal: pal)
+                IconStat(value: pct1(model.leftover.cpu * 100), tip: "CPU 합계", pal: pal, label: "CPU")
+                IconStat(value: memText(model.leftover.mem), tip: "메모리 합계", pal: pal, label: "메모리")
                 if !cleaning && !can.isEmpty {
                     Button(action: { busyLeft = model.leftoverBusy(can.map { $0.id }); picked = Set(can.map { $0.id }.filter { !busyLeft.contains($0) }); cleanNote = ""; cleaning = true }) {
                         HStack(spacing: 3) { Image(systemName: "trash"); Text("정리") }.font(.system(size: 11, weight: .medium)).foregroundColor(pal.text).lineLimit(1).fixedSize()
@@ -3672,20 +4037,8 @@ struct DashboardView: View {
             LazyVGrid(columns: [GridItem(.adaptive(minimum: 330), spacing: 8, alignment: .top)], alignment: .leading, spacing: 8) {
                 ForEach(items) { it in
                     let fixed = model.leftoverShared.contains(it.id), on = picked.contains(it.id)
-                    let row = HStack(spacing: 8) {
-                        if cleaning {
-                            Image(systemName: fixed ? "lock.fill" : on ? "checkmark.square.fill" : "square").font(.system(size: 12)).foregroundColor(fixed ? pal.text2 : on ? pal.left : pal.text2).frame(width: 14)
-                        } else { Circle().fill(pal.left).frame(width: 6, height: 6) }
-                        VStack(alignment: .leading, spacing: 1) {
-                            Text(it.name).font(.system(size: 12, weight: .medium)).foregroundColor(pal.text).lineLimit(1).truncationMode(.middle)
-                            if let w = model.leftoverWhere[it.id] { Text("폴더 \(w)").font(.system(size: 10.5)).foregroundColor(pal.text2).lineLimit(1).truncationMode(.middle) }
-                        }
-                        if it.n > 1 { Text("\(it.n)개").font(.system(size: 11)).foregroundColor(pal.text2).fixedSize() }
-                        if cleaning && busyLeft.contains(it.id) { Text("연결 중").font(.system(size: 10, weight: .medium)).foregroundColor(pal.text).padding(.horizontal, 5).padding(.vertical, 1).background(Capsule().fill(pal.well)).fixedSize() }
-                        Spacer(minLength: 4)
-                        IconStat(symbol: "cpu", value: pct1(it.cpu * 100), tip: "CPU, 기기 전체 대비", pal: pal)
-                        IconStat(symbol: "memorychip", value: memText(it.mem), tip: "메모리", pal: pal)
-                    }.padding(.horizontal, 10).padding(.vertical, 7).background(RoundedRectangle(cornerRadius: 8).fill(pal.tile)).opacity(cleaning && fixed ? 0.6 : 1)
+                    let row = ViewThatFits(in: .horizontal) { leftoverRow(it, words: 11, pal); leftoverRow(it, words: 10, pal) }
+                        .padding(.horizontal, 10).padding(.vertical, 7).background(RoundedRectangle(cornerRadius: 8).fill(pal.tile)).opacity(cleaning && fixed ? 0.6 : 1)
                     if cleaning && !fixed {
                         Pressable(radius: 8, action: { if on { picked.remove(it.id) } else { picked.insert(it.id) } }) { row }.help(it.name)
                     } else if !cleaning, let sid = model.leftoverSession[it.id] {
@@ -3712,6 +4065,24 @@ struct DashboardView: View {
                 }.padding(.horizontal, 4).padding(.top, 2)
             }
         }.padding(8).background(RoundedRectangle(cornerRadius: 16).fill(pal.group))
+    }
+    /** One leftover line: its name and folder, then its figures with their words. The words shrink first, then the name gives way in the middle. */
+    func leftoverRow(_ it: AppLoad, words: CGFloat, _ pal: Pal) -> some View {
+        let fixed = model.leftoverShared.contains(it.id), on = picked.contains(it.id)
+        return HStack(spacing: 8) {
+            if cleaning {
+                Image(systemName: fixed ? "lock.fill" : on ? "checkmark.square.fill" : "square").font(.system(size: 12)).foregroundColor(fixed ? pal.text2 : on ? pal.left : pal.text2).frame(width: 14)
+            } else { Circle().fill(pal.left).frame(width: 6, height: 6) }
+            VStack(alignment: .leading, spacing: 1) {
+                Text(it.name).font(.system(size: 12, weight: .medium)).foregroundColor(pal.text).lineLimit(1).truncationMode(.middle)
+                if let w = model.leftoverWhere[it.id] { Text("폴더 \(w)").font(.system(size: 10.5)).foregroundColor(pal.text2).lineLimit(1).truncationMode(.middle) }
+            }
+            if it.n > 1 { Text("\(it.n)개").font(.system(size: 11)).foregroundColor(pal.text2).fixedSize() }
+            if cleaning && busyLeft.contains(it.id) { Text("연결 중").font(.system(size: 10, weight: .medium)).foregroundColor(pal.text).padding(.horizontal, 5).padding(.vertical, 1).background(Capsule().fill(pal.well)).fixedSize() }
+            Spacer(minLength: 4)
+            IconStat(value: pct1(it.cpu * 100), tip: "CPU, 기기 전체 대비", pal: pal, label: "CPU", words: words)
+            IconStat(value: memText(it.mem), tip: "메모리", pal: pal, label: "메모리", words: words)
+        }
     }
     /** A project's name and how many main sessions it has; the sessions they started are counted beside it, not in it. */
     func groupName(_ g: SessionGroup, subs: Int, _ pal: Pal) -> some View {
@@ -3750,8 +4121,9 @@ struct DashboardView: View {
         }
     }
     /**
-     * Project groups laid out on a grid of equal cells: a group takes one cell per session, up to a whole row, and starts
-     * a new row when the cells left on this one are too few. Sessions of one project never end up apart.
+     * Project groups laid out on a grid of equal cells: a group takes one cell per session, up to a whole row, and goes in
+     * the first row with that many cells left, a new one when none has them. Filling only the last row left half of it empty
+     * beside every project of one session in the two-cell window. Sessions of one project never end up apart.
      */
     func groupsView(_ snap: Snapshot, _ pal: Pal, width: CGFloat) -> some View {
         let gap: CGFloat = 12, minCell: CGFloat = 318
@@ -3764,11 +4136,10 @@ struct DashboardView: View {
             let subs = g.sessions.filter { isSub($0, g) }.count
             return min(cols, max(1, g.sessions.count - subs, min(subs, cols)))
         }
-        var rows: [[SessionGroup]] = [[]], used = 0
+        var rows: [[SessionGroup]] = [], used: [Int] = []   // used: the cells taken in each row
         for g in groupSessions(model.ordered(snap.sessions), parents: model.parentSession) {
             let span = spanOf(g)
-            if used + span > cols { rows.append([]); used = 0 }
-            rows[rows.count - 1].append(g); used += span
+            if let i = used.firstIndex(where: { $0 + span <= cols }) { rows[i].append(g); used[i] += span } else { rows.append([g]); used.append(span) }
         }
         return VStack(alignment: .leading, spacing: gap) {
             ForEach(Array(rows.enumerated()), id: \.offset) { _, row in
@@ -3783,7 +4154,7 @@ struct DashboardView: View {
                                 ForEach(mains) { s in
                                     Pressable(radius: 12, lit: lit == s.pid || hoverPid == s.pid, action: { selected = selected == s.pid ? nil : s.pid }) {
                                         SessionTile(s: s, cpu: model.cpuOf(s), mem: model.memOf(s), gpu: model.gpuBySession[s.pid] ?? 0, now: snap.at, selected: selected == s.pid, pal: pal,
-                                                    use: model.usage[s.pid], phase: model.phase(s), work: model.working(s),
+                                                    use: model.usage[s.pid], phase: model.shown(s).phase, started: model.shown(s).started, work: model.working(s),
                                                     subs: subs.filter { model.parentSession[$0.pid] == s.pid }.count, subsActive: subs.filter { model.parentSession[$0.pid] == s.pid && model.phase($0) == .active }.count,
                                                     hasGpu: model.gpu != nil, pickAgent: openAgent(s))
                                     }
@@ -3841,7 +4212,7 @@ struct DashboardView: View {
     }
     func warnText(_ w: Warn) -> String { w.chip.replacingOccurrences(of: "⚠ ", with: "").replacingOccurrences(of: "🚨 ", with: "") }
     func warnIcon(_ w: Warn, _ pal: Pal) -> some View {
-        Image(systemName: w.level == "critical" ? "exclamationmark.octagon.fill" : "exclamationmark.triangle.fill").font(.system(size: 11)).foregroundColor(w.level == "critical" ? pal.critical : pal.warning)
+        Image(systemName: w.level == "critical" ? "exclamationmark.octagon.fill" : "exclamationmark.triangle.fill").font(.system(size: 11)).foregroundColor(w.level == "critical" ? pal.critInk : pal.warnInk)
     }
     /** The statusline's warnings as capsules in one row, under the band. */
     func warnChips(_ ws: [Warn], _ pal: Pal) -> some View {
@@ -3855,17 +4226,19 @@ struct DashboardView: View {
     }
     /** One session that is working or waiting for the user. `dense` says in one line what it is doing, where the wide layout lists its programs. */
     func liveRow(_ s: Session, _ snap: Snapshot, _ pal: Pal, subs: [Session], dense: Bool, pick: @escaping (Session) -> Void) -> some View {
-        let ph = model.phase(s), tint = pal.state(ph), mark = stateMark(s)
-        let byLoad = runsByLoad(s, ph)
+        let (ph, started) = model.shown(s), tint = pal.state(ph), mark = stateWords(s, ph, started: started)
         let pending = inFlight(s.detail?.recent).first
         let runs = s.detail?.agents ?? []
         // The call that started the subagents gives way to their own lines, which say the same.
         let agentCall = pending.map { $0.tool == "Agent" || $0.tool == "Task" } ?? false
-        let hidePending = agentCall && !runs.isEmpty
+        // So does a call that names a program listed just under it with its CPU and memory: the tile drops that line too.
+        let working = model.working(s, max: 3)
+        let twice = pending.map { p in working.contains { !$0.name.isEmpty && (p.target ?? "").hasPrefix($0.name) } } ?? false
+        let hidePending = (agentCall && !runs.isEmpty) || twice
         // Narrow: the same rule against the subagent count, since the narrow line names them even when the CLI listed none.
         let own = agentCall && s.subagents > 0 ? nil : pending
         let name = Text(s.label).font(.system(size: 12.5, weight: .semibold)).foregroundColor(pal.text)
-        let status = Text(byLoad ? "프로그램 실행 중" : "\(mark.label) \(sinceText(s.stateSince, now: snap.at))").font(.system(size: 11)).foregroundColor(pal.text2).lineLimit(1).fixedSize()
+        let status = Text(stateLine(s, ph, started: started, now: snap.at)).font(.system(size: 11)).foregroundColor(pal.text2).lineLimit(1).fixedSize()
         // Narrow, with nothing to say on a line of its own: the context fill goes under the state instead.
         let ctxUnder = dense && doingWhat(s, own) == nil
         // Narrow, when the first line says something else (why it waits, or its own tool call): the subagents get a second
@@ -3873,7 +4246,7 @@ struct DashboardView: View {
         let subLine = dense && ((needsUser(s) && waitingLabel(s) != nil) || own != nil) ? subagentsWhat(s) : nil
         let row = VStack(alignment: .leading, spacing: 6) {
             HStack(alignment: .top, spacing: 6) {
-                if ph == .active { LiveDot(color: tint) } else { Image(systemName: mark.symbol).font(.system(size: 11)).foregroundColor(tint).frame(width: 12) }
+                if ph == .active { LiveDot(color: tint) } else { Image(systemName: mark.symbol).font(.system(size: 11)).foregroundColor(ink(tint, pal)).frame(width: 12) }
                 // A title is a prompt: two lines, cut at the end, never in the middle.
                 name.lineLimit(2).truncationMode(.tail).multilineTextAlignment(.leading).fixedSize(horizontal: false, vertical: true)
                 Spacer(minLength: 4)
@@ -3891,7 +4264,7 @@ struct DashboardView: View {
                         Text((p.target ?? "").isEmpty ? toolName(p.tool) : (p.target ?? "")).font(.system(size: 11.5)).foregroundColor(pal.text).lineLimit(2).fixedSize(horizontal: false, vertical: true)
                     }
                 }
-                ForEach(Array(model.working(s, max: 3).enumerated()), id: \.offset) { _, it in
+                ForEach(Array(working.enumerated()), id: \.offset) { _, it in
                     VStack(alignment: .leading, spacing: 2) {
                         HStack(spacing: 6) {
                             Image(systemName: "gearshape.2.fill").font(.system(size: 9.5)).foregroundColor(pal.text2).frame(width: 12)
@@ -3933,7 +4306,7 @@ struct DashboardView: View {
         return ("person.2.fill", "서브에이전트 \(s.subagents)개 실행 중")
     }
     func ctxText(_ p: Double, _ pal: Pal) -> some View {
-        Text("컨텍스트 \(Int(p))%").font(.system(size: 10.5)).monospacedDigit().foregroundColor(severity(p, pal.text2, pal, warnAt: 80, critAt: 95).color).lineLimit(1).fixedSize()
+        Text("컨텍스트 \(Int(p))%").font(.system(size: 10.5)).monospacedDigit().foregroundColor(ink(severity(p, pal.text2, pal, warnAt: 80, critAt: 95).color, pal)).lineLimit(1).fixedSize()
     }
     /**
      * doingWhat as a row with the context fill at its end. Nothing when doingWhat has nothing: the row's head then carries the
@@ -3967,45 +4340,60 @@ struct DashboardView: View {
     }
     /** A session resting at its prompt: its name, and under it how its last turn ended, in quiet colours. */
     func idleRow(_ s: Session, _ snap: Snapshot, _ pal: Pal, dense: Bool, pick: @escaping (Session) -> Void) -> some View {
-        let name = Text(s.label).font(.system(size: 12)).foregroundColor(pal.text2)
+        let name = Text(s.label).font(.system(size: 12)).foregroundColor(pal.text2), (ph, started) = model.shown(s), mark = stateWords(s, ph, started: started)
         return Pressable(radius: 6, action: { pick(s) }) {
             VStack(alignment: .leading, spacing: 4) {
                 HStack(alignment: .top, spacing: 6) {
-                    Image(systemName: "pause.circle").font(.system(size: 11)).foregroundColor(pal.text2).frame(width: 12)
+                    Image(systemName: mark.symbol).font(.system(size: 11)).foregroundColor(pal.text2).frame(width: 12)
                     name.lineLimit(2).truncationMode(.tail).multilineTextAlignment(.leading).fixedSize(horizontal: false, vertical: true)
                     Spacer(minLength: 4)
-                    Text(sinceText(s.stateSince, now: snap.at)).font(.system(size: 10.5)).foregroundColor(pal.text2).fixedSize()
+                    if mark.timed { Text(sinceText(s.stateSince, now: snap.at)).font(.system(size: 10.5)).foregroundColor(pal.text2).fixedSize() }
                 }
                 if let t = replyLine(s.detail) { saidLine(t, pal, lines: dense ? 1 : 2, muted: true) }
             }.padding(.vertical, 5).padding(.horizontal, 10).frame(maxWidth: .infinity, alignment: .leading)
         }.help(dense ? "누르면 이 세션이 열려 있는 터미널로 갑니다" : "")
     }
+    func listHead(_ text: String, _ pal: Pal) -> some View { Text(text).font(.system(size: 11)).foregroundColor(pal.text2).padding(.top, 4) }
     /**
-     * Who is working or waiting for the user, then who rests at the prompt, as rows that can be pressed. It fills the width
+     * Who waits for the user, then who is working, then who rests at the prompt, as rows that can be pressed. It fills the width
      * it is given: the right column gives it 372 points, the narrow layout the whole window.
      */
     func nowList(_ snap: Snapshot, _ pal: Pal, dense: Bool, pick: @escaping (Session) -> Void) -> some View {
         let everyone = model.ordered(snap.sessions)
         let all = everyone.filter { model.parentSession[$0.pid] == nil }
         let subsOf: (Session) -> [Session] = { up in everyone.filter { model.parentSession[$0.pid] == up.pid } }
-        let busy: (Session) -> Bool = { s in model.mainPhase(s, subs: subsOf(s)) != .idle }   // the same judgement as the band's count
-        let live = all.filter { busy($0) }, idle = all.filter { !busy($0) }
+        // The same judgement as the band's count. Whoever needs the user is a group of its own: under "지금 도는 것" the first
+        // row was a session that does not run.
+        let of: (Phase) -> [Session] = { p in all.filter { model.shown($0).phase == p } }
+        let asking = of(.needsUser), live = of(.active), idle = of(.idle)
         return VStack(alignment: .leading, spacing: 10) {
-            if live.isEmpty { Text("작업 중인 세션이 없습니다").font(.system(size: 12)).foregroundColor(pal.text2) }
+            if asking.isEmpty && live.isEmpty { Text("작업 중인 세션이 없습니다").font(.system(size: 12)).foregroundColor(pal.text2) }
+            if !asking.isEmpty {
+                listHead("확인 대기", pal)
+                ForEach(asking) { s in liveRow(s, snap, pal, subs: subsOf(s), dense: dense, pick: pick) }
+                if !live.isEmpty { listHead("작업 중", pal) }
+            }
             ForEach(live) { s in liveRow(s, snap, pal, subs: subsOf(s), dense: dense, pick: pick) }
             if !idle.isEmpty {
-                Text("입력 대기").font(.system(size: 11)).foregroundColor(pal.text2).padding(.top, 4)
+                listHead("입력 대기", pal)
                 ForEach(idle) { s in idleRow(s, snap, pal, dense: dense, pick: pick) }
             }
             if model.leftover.n > 0 {
-                HStack(spacing: 6) {
-                    Image(systemName: "moon.zzz.fill").font(.system(size: 11)).foregroundColor(pal.left).frame(width: 12)
-                    Text("끝난 세션이 남긴 프로세스 \(model.leftover.n)개").font(.system(size: 11.5)).foregroundColor(pal.text)
-                    Spacer(minLength: 4)
-                    Text("\(pct1(model.leftover.cpu * 100)), \(memText(model.leftover.mem))").font(.system(size: 11, weight: .medium)).monospacedDigit().foregroundColor(pal.text).fixedSize()
-                }.padding(.top, 6).padding(.horizontal, 10)
+                leftoverLine(pal).padding(.top, 6).padding(.horizontal, 10)
             }
         }.frame(maxWidth: .infinity, alignment: .topLeading)
+    }
+    /** The list's last line, what ended sessions left running. The figures go under the name where the window is too narrow for both. */
+    func leftoverLine(_ pal: Pal) -> some View {
+        let name = Text("끝난 세션이 남긴 프로세스 \(model.leftover.n)개").font(.system(size: 11.5)).foregroundColor(pal.text).lineLimit(1)
+        let figures = Text("CPU \(pct1(model.leftover.cpu * 100)), 메모리 \(memText(model.leftover.mem))").font(.system(size: 11, weight: .medium)).monospacedDigit().foregroundColor(pal.text).fixedSize()
+        return HStack(alignment: .top, spacing: 6) {
+            Image(systemName: "moon.zzz.fill").font(.system(size: 11)).foregroundColor(pal.left).frame(width: 12)
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 6) { name; Spacer(minLength: 4); figures }
+                VStack(alignment: .leading, spacing: 2) { name; figures }.frame(maxWidth: .infinity, alignment: .leading)
+            }
+        }
     }
     /** The right column while no session is picked: what is running now, whoever needs the user first. Picking a session shows its detail in this same column. */
     func nowColumn(_ snap: Snapshot, _ pal: Pal) -> some View {
@@ -4032,7 +4420,7 @@ struct DashboardView: View {
     func staleChip(_ snap: Snapshot, _ pal: Pal) -> some View {
         HStack(spacing: 8) {
             HStack(spacing: 6) {
-                Image(systemName: "exclamationmark.triangle.fill").font(.system(size: 11)).foregroundColor(pal.warning)
+                Image(systemName: "exclamationmark.triangle.fill").font(.system(size: 11)).foregroundColor(pal.warnInk)
                 Text("새 값을 읽지 못했습니다. \(agoText(snap.at, now: Date().timeIntervalSince1970 * 1000)) 값입니다").font(.system(size: 12, weight: .medium)).foregroundColor(pal.text)
             }.padding(.horizontal, 9).padding(.vertical, 5).background(Capsule().fill(pal.tile)).help(model.failure ?? "")
             Spacer(minLength: 0)
@@ -4076,12 +4464,12 @@ struct DashboardView: View {
     func metric(_ label: String, _ value: String, _ pal: Pal, color: Color? = nil, symbol: String? = nil) -> some View {
         HStack(spacing: 3) {
             Text(label).font(.system(size: 10.5)).foregroundColor(pal.text2)
-            if let sym = symbol { Image(systemName: sym).font(.system(size: 9.5)).foregroundColor(color ?? pal.text) }
-            Text(value).font(.system(size: 11, weight: .medium)).monospacedDigit().foregroundColor(color ?? pal.text)
+            if let sym = symbol { Image(systemName: sym).font(.system(size: 9.5)).foregroundColor(ink(color ?? pal.text, pal)) }
+            Text(value).font(.system(size: 11, weight: .medium)).monospacedDigit().foregroundColor(ink(color ?? pal.text, pal))
         }.lineLimit(1).fixedSize()
     }
-    /** The machine figures and the account limits on one line, the limits dropped one by one when the width runs out. mark: draw the CPU warning's symbol too. */
-    func metricsLine(_ snap: Snapshot, _ pal: Pal, limits: Int, mark: Bool) -> some View {
+    /** The machine figures and the account limits on one line, the limits dropped one by one when the width runs out. mark: draw the CPU warning's symbol too. saved: what delegation saved at the end. */
+    func metricsLine(_ snap: Snapshot, _ pal: Pal, limits: Int, mark: Bool, saved: Bool = false) -> some View {
         let wins = Array((snap.usage?.claude?.windows ?? []).prefix(limits))
         let cpu = cpuSplit(snap, pal).total, level = cpuLevel(cpu, pal)
         return HStack(spacing: 10) {
@@ -4089,11 +4477,12 @@ struct DashboardView: View {
             metric("메모리", memText(memSplit(snap, pal).total), pal)
             if model.gpu != nil { metric("GPU", pct1(gpuSplit(snap, pal).total), pal) }
             ForEach(wins, id: \.key) { w in metric("\(windowName(w)) 한도", "\(Int(w.usedPct.rounded()))%", pal, color: severity(w.usedPct, pal.text, pal).color) }
+            if saved, let r = snap.routing { metric("위임 절감", usdText(r.savedUsd), pal) }
             Spacer(minLength: 0)
         }
     }
     func miniHeader(_ snap: Snapshot, _ pal: Pal) -> some View {
-        let n = counts(snap)
+        let n = model.counts(snap)
         return VStack(alignment: .leading, spacing: 5) {
             HStack(spacing: 6) {
                 if n.active > 0 { LiveDot(color: pal.good) }
@@ -4104,7 +4493,8 @@ struct DashboardView: View {
                 if n.idle > 0 { chip("pause.circle", pal.text2, "입력 대기 \(n.idle)", pal) }
             }
             ViewThatFits(in: .horizontal) {
-                // The CPU warning's symbol gives way before a limit does; its colour stays.
+                // What delegation saved gives way first. Then the CPU warning's symbol, before a limit does; its colour stays.
+                metricsLine(snap, pal, limits: 4, mark: true, saved: true)
                 metricsLine(snap, pal, limits: 4, mark: true)
                 metricsLine(snap, pal, limits: 4, mark: false)
                 metricsLine(snap, pal, limits: 1, mark: true)
@@ -4204,6 +4594,7 @@ struct PanelView: View {
     var still = false  // a rendered capture shows the whole page, without the scroll view
     var lit: Int? = nil  // draw this session's row as if the pointer were on it, for a capture
     @Environment(\.colorScheme) private var scheme
+    @SpragState private var openSubs: Set<String> = []   // groups whose started sessions are all shown, by group id
     var maxHeight: CGFloat = 900
     var onMenu: () -> Void = {}
     var onDashboard: () -> Void = {}
@@ -4229,7 +4620,7 @@ struct PanelView: View {
             case .rules: RulesView(book: book, limit: maxHeight, back: { nav.page = .status })
             case .session(let pid):
                 let s = model.snap?.sessions.first { $0.pid == pid }
-                SessionView(s: s, cpu: s.map { model.cpuOf($0) } ?? 0, mem: s.map { model.memOf($0) } ?? 0, now: model.snap?.at ?? 0, phase: s.map { model.phase($0) } ?? .idle, off: model.detailOff, limit: maxHeight, back: { nav.page = .status })
+                SessionView(s: s, cpu: s.map { model.cpuOf($0) } ?? 0, mem: s.map { model.memOf($0) } ?? 0, now: model.snap?.at ?? 0, phase: s.map { model.shown($0).phase } ?? .idle, started: s.map { model.shown($0).started } ?? 0, off: model.detailOff, limit: maxHeight, back: { nav.page = .status })
             case .warning(let chip): WarningView(w: model.snap?.warnings?.first { $0.chip == chip }, now: model.snap?.at ?? 0, limit: maxHeight, back: { nav.page = .status })
             }
         }
@@ -4238,13 +4629,54 @@ struct PanelView: View {
     }
     /** How many sessions, and how they stand: working, waiting for a go-ahead, waiting for input. Sessions another one started are counted apart. */
     func sessionsTitle(_ snap: Snapshot) -> String {
-        let mains = snap.sessions.filter { model.parentSession[$0.pid] == nil }, phases = mains.map { model.phase($0) }
-        var parts = ["세션 \(mains.count)개", "작업 중 \(phases.filter { $0 == .active }.count)"]
-        let user = phases.filter { $0 == .needsUser }.count, idle = phases.filter { $0 == .idle }.count
-        if user > 0 { parts.append("확인 대기 \(user)") }
-        if idle > 0 { parts.append("입력 대기 \(idle)") }
-        if snap.sessions.count > mains.count { parts.append("띄운 세션 \(snap.sessions.count - mains.count)") }
+        let n = model.counts(snap)
+        var parts = ["세션 \(n.mains)개", "작업 중 \(n.active)"]
+        if n.user > 0 { parts.append("확인 대기 \(n.user)") }
+        if n.idle > 0 { parts.append("입력 대기 \(n.idle)") }
+        if n.subs > 0 { parts.append("띄운 세션 \(n.subs)") }
         return parts.joined(separator: ", ")
+    }
+    func isSub(_ s: Session, _ g: SessionGroup) -> Bool { model.parentSession[s.pid].map { up in g.sessions.contains { $0.pid == up } } ?? false }
+    /**
+     * The rows of one group, and how many of its started sessions are left out. They come in batches, and eight idle ones
+     * pushed the machine's figures off the panel: from four on only three show, the working ones first, each still under the
+     * session that started it.
+     */
+    func panelRows(_ g: SessionGroup) -> (rows: [Session], more: Int) {
+        let subs = model.ordered(g.sessions.filter { isSub($0, g) })
+        if subs.count < 4 { return (g.sessions, 0) }
+        let shown = openSubs.contains(g.id) && !still ? subs : Array(subs.prefix(3))
+        // groupSessions puts every started session after the main session it goes back to, so the last main one seen is its own.
+        var root = 0, rootOf: [Int: Int] = [:], out: [Session] = []
+        for s in g.sessions { if !isSub(s, g) { root = s.pid }; rootOf[s.pid] = root }
+        for m in g.sessions where !isSub(m, g) { out.append(m); out += shown.filter { rootOf[$0.pid] == m.pid } }
+        return (out, subs.count - 3)
+    }
+    func moreSubs(_ g: SessionGroup, _ more: Int) -> some View {
+        let open = openSubs.contains(g.id) && !still
+        return Button(action: { if open { openSubs.remove(g.id) } else { openSubs.insert(g.id) }; RELAYOUT() }) {
+            HStack(spacing: 5) {
+                Image(systemName: open ? "chevron.up" : "chevron.down").font(.system(size: 9.5, weight: .semibold))
+                Text(open ? "접기" : "띄운 세션 \(more)개 더 보기").font(.system(size: 11.5))
+                Spacer(minLength: 0)
+            }.foregroundColor(.secondary).padding(.horizontal, 10).padding(.vertical, 5).contentShape(Rectangle())
+        }.buttonStyle(HoverStyle(radius: 7))
+    }
+    /** What delegation saved: the total, a line for each model change, and what the same work cost. */
+    func routingBlock(_ r: RoutingSum) -> some View {
+        let spent = r.spentUsd.map { ", 같은 작업에 쓴 비용 \(usdText($0))" } ?? ""
+        return Block(symbol: "arrow.triangle.branch", title: "위임 절감: \(usdText(r.savedUsd)), \(r.runs)건") {
+            // Three columns, so the counts and the amounts line up. A colour square before each said nothing: all were the same.
+            ForEach(r.pairs ?? []) { p in
+                HStack(spacing: 6) {
+                    Text("\(p.from)→\(p.to)").foregroundColor(.secondary).lineLimit(1)
+                    Spacer(minLength: 4)
+                    Text("\(p.runs)건").monospacedDigit().lineLimit(1).frame(width: 44, alignment: .trailing)
+                    Text(usdText(p.usd)).monospacedDigit().lineLimit(1).frame(width: 64, alignment: .trailing)
+                }.font(.system(size: 12))
+            }
+            Text("\(sinceDay(r.since)) 집계\(spent)").font(.system(size: 12)).monospacedDigit().foregroundColor(.secondary)
+        }
     }
     func headButton(_ symbol: String, _ tip: String, _ action: @escaping () -> Void) -> some View {
         Button(action: action) { Image(systemName: symbol).font(.system(size: 14, weight: .medium)).frame(width: 26, height: 22).contentShape(Rectangle()) }.buttonStyle(HoverStyle(radius: 6)).help(tip)
@@ -4276,7 +4708,7 @@ struct PanelView: View {
                         let groups = groupSessions(model.ordered(snap.sessions), parents: model.parentSession)
                         let rows = VStack(alignment: .leading, spacing: 0) {
                             ForEach(groups) { g in
-                                let many = g.sessions.count > 1, subs = model.subCount(g)
+                                let many = g.sessions.count > 1, subs = model.subCount(g), list = panelRows(g)
                                 if many {
                                     HStack(spacing: 5) {
                                         Image(systemName: "folder.fill").font(.system(size: 10))
@@ -4287,17 +4719,17 @@ struct PanelView: View {
                                 }
                                 VStack(alignment: .leading, spacing: 0) {
                                     // A session that another one here started is one line under it, as on the dashboard: they come in batches.
-                                    ForEach(g.sessions) { s in
-                                        let sub = model.parentSession[s.pid].map { up in g.sessions.contains { $0.pid == up } } ?? false
-                                        if sub {
+                                    ForEach(list.rows) { s in
+                                        if isSub(s, g) {
                                             Pressable(radius: 9, action: { nav.page = .session(s.pid) }) { SubTile(s: s, now: snap.at, selected: false, pal: Pal(dark: scheme == .dark), phase: model.phase(s)) }
                                                 .padding(.vertical, 2).help("눌러서 이 세션의 상세 보기")
                                         } else {
                                             if s.id != g.sessions.first?.id { Divider() }
-                                            Button(action: { nav.page = .session(s.pid) }) { SessionRow(s: s, cpu: model.cpuOf(s), mem: model.memOf(s), now: snap.at, phase: model.phase(s)).contentShape(Rectangle()) }
+                                            Button(action: { nav.page = .session(s.pid) }) { SessionRow(s: s, cpu: model.cpuOf(s), mem: model.memOf(s), now: snap.at, phase: model.shown(s).phase, started: model.shown(s).started).contentShape(Rectangle()) }
                                                 .buttonStyle(HoverStyle(radius: 7, grow: 4, lit: lit == s.pid)).help("눌러서 이 세션의 상세 보기")
                                         }
                                     }
+                                    if list.more > 0 { moreSubs(g, list.more) }
                                 }.padding(.leading, many ? 10 : 0).overlay(alignment: .leading) { if many { Rectangle().fill(Color.primary.opacity(0.22)).frame(width: 2).padding(.vertical, 7) } }
                                 if g.id != groups.last?.id { Divider() }
                             }
@@ -4305,6 +4737,10 @@ struct PanelView: View {
                         rows
                     }
                     Divider().padding(.horizontal, 12)
+                    if let r = snap.routing {
+                        routingBlock(r)
+                        Divider().padding(.horizontal, 12)
+                    }
                     let pal = Pal(dark: scheme == .dark), sm = model.samples, span = spanText(sm.first?.at, sm.last?.at)
                     let cpuCl = model.share("claude"), cpuCx = model.share("codex"), cpuLeft = model.leftover.cpu * 100
                     // The same parts as the dashboard's cpuSplit, computed here from the panel's own session figures.
@@ -4312,6 +4748,7 @@ struct PanelView: View {
                     let cpuDev = max((model.sysCpu ?? 0) * 100, cpuAll + cpuLeft + cpuOther)
                     let cpuSys = max(0, cpuDev - cpuAll - cpuLeft - cpuOther)
                     let memCl = model.mem("claude"), memCx = model.mem("codex"), memLeft = model.leftover.mem, memOther = model.others.reduce(0) { $0 + $1.mem }
+                    let memSys = max(0, (model.sysMemMb ?? 0) - memCl - memCx - memLeft - memOther)
                     let grey = Color.primary.opacity(0.35), sysGrey = Color.primary.opacity(0.18)
                     // The machine's total and who makes it up, as parts of one bar; then a trend with its scale written on it.
                     Block(symbol: "cpu", title: "CPU: 기기 전체 \(pct1(cpuDev)), 세션 \(pct1(cpuAll))") {
@@ -4327,12 +4764,13 @@ struct PanelView: View {
                     }
                     Divider().padding(.horizontal, 12)
                     Block(symbol: "memorychip", title: "메모리: 기기 전체 \(memText(model.sysMemMb)), 세션 \(memText(memAll))") {
-                        SplitBar(parts: [(memCl, CLAUDE), (memCx, CODEX), (memLeft, LEFT), (memOther, grey)], scale: RAM_MB).padding(.vertical, 2)
+                        SplitBar(parts: [(memCl, CLAUDE), (memCx, CODEX), (memLeft, LEFT), (memOther, grey), (memSys, sysGrey)], scale: RAM_MB).padding(.vertical, 2)
                         Legend(color: CLAUDE, label: "Claude 세션:", value: memText(memCl))
                         if hasCodex { Legend(color: CODEX, label: "Codex 세션:", value: memText(memCx)) }
                         if model.leftover.n > 0 { Legend(color: LEFT, label: "끝난 세션이 남긴 것:", value: memText(memLeft)) }
                         Legend(color: grey, label: "다른 프로그램:", value: memText(memOther))
-                        if let n = model.memNote { Text(n).font(.system(size: 12)).foregroundColor(.secondary) }
+                        Legend(color: sysGrey, label: "시스템:", value: memText(memSys))
+                        if let n = model.memSumNote(memCl + memCx + memLeft + memOther) { Text(n).font(.system(size: 12)).foregroundColor(.secondary) }
                         TrendChart(title: "추이", lines: [.init(id: "기기 전체", values: sm.map { $0.sysMem * RAM_MB }, color: pal.neutral, fill: true), .init(id: "세션", values: sm.map { ($0.claudeMem + $0.codexMem) * RAM_MB }, color: CLAUDE)],
                                    top: RAM_MB, fmt: { memText($0) }, span: span, pal: pal, height: 34).padding(.top, 4)
                     }
@@ -4358,7 +4796,7 @@ struct PanelView: View {
                                     Text(pct1(l.share * 100)).monospacedDigit()
                                 }.font(.system(size: 12)).help(l.agent == nil ? "세션과 무관한 프로그램" : l.agent == "left" ? "끝난 세션이 남긴 프로세스" : "이 세션이 띄운 프로세스가 쓰는 GPU")
                             }
-                            if lines.isEmpty { Text("지금 GPU를 쓰는 프로세스가 없습니다").font(.system(size: 10.5)).foregroundColor(.secondary) }
+                            if lines.isEmpty { Text(g >= 0.05 ? "이 사용량을 쓰는 프로세스를 가려내지 못했습니다" : "지금 GPU를 쓰는 프로세스가 없습니다").font(.system(size: 10.5)).foregroundColor(.secondary) }
                             TrendChart(title: "추이", lines: [.init(id: "기기 전체", values: sm.map { $0.gpu * 100 }, color: pal.neutral, fill: true), .init(id: "세션", values: sm.map { $0.sesGpuPct }, color: CLAUDE)],
                                        top: 100, fmt: { "\(Int($0.rounded()))%" }, span: span, pal: pal, height: 34).padding(.top, 4)
                         }
@@ -4379,7 +4817,7 @@ struct PanelView: View {
                             }.padding(.top, 1)
                         }
                         if let c = snap.totals.costUsd {
-                            HStack(spacing: 6) { Text("실행 중 세션 합계(정가 환산):").foregroundColor(.secondary); Text(String(format: "$%.2f", c)).monospacedDigit().fontWeight(.medium) }.font(.system(size: 12)).padding(.top, 3)
+                            HStack(spacing: 6) { Text("실행 중 세션 비용(정가):").foregroundColor(.secondary); Text(String(format: "$%.2f", c)).monospacedDigit().fontWeight(.medium) }.font(.system(size: 12)).padding(.top, 3)
                         }
                     }
                 } }.background(RoundedRectangle(cornerRadius: 12).fill(CARD_FILL)).overlay(RoundedRectangle(cornerRadius: 12).stroke(Color.primary.opacity(0.10), lineWidth: 1))
@@ -4411,7 +4849,7 @@ func paintLauncher(_ icon: NSImage) {
 }
 func dockIcon(_ grade: String?) -> NSImage {
     let sp = runnerSpecies(grade)
-    let still = runner(sp, frame: restPose(sp), idle: false)
+    let still = runner(sp, frame: restPose(sp), gait: .run)
     return NSImage(size: NSSize(width: 512, height: 512), flipped: false) { r in
         let k = r.width / 1024
         let body = NSRect(x: 100 * k, y: 100 * k, width: 824 * k, height: 824 * k)
@@ -4472,11 +4910,12 @@ final class App: NSObject {
     var runnerInterval = 0.0                // the interval the timer is set to
     var runnerPhase = 0.0                   // poses run so far, in poses
     var runnerLast = 0.0                    // when the last tick ran
-    var runnerPace = RunnerPace()           // resting or running, and the load the pace is drawn for
+    var runnerPace = RunnerPace()           // resting, walking or running, and the load the pace is drawn for
+    var runnerRestTicks = 0                 // seconds spent at rest, for the blinks and the nap
     let runnerMachine = Machine()           // its own: cpu() is the use since the last call, and the model's calls would cut that short
     var runnerReadAt = 0.0                  // when runnerMachine was last read
     var runnerStill = false                 // the system's Reduce Motion setting, read with the CPU
-    var runnerDrawn: (pose: Int, idle: Bool, species: String)?   // what the menu bar shows now
+    var runnerDrawn: (pose: Int, gait: Gait, shut: Bool, species: String)?   // what the menu bar shows now
     var outside: Any?, keys: Any?
     var dash: NSWindow?
     var dashKeys: Any?                      // the dashboard's Esc key monitor
@@ -4643,6 +5082,9 @@ final class App: NSObject {
         }
         let started = runnerPace.step(target: reading, now: now, dt: dt)
         let idle = runnerPace.idle, sp = runnerSpecies(model.snap?.animal?.grade)
+        // At rest the readings count the seconds: the eyes blink now and then and close for a nap after a while.
+        if !idle { runnerRestTicks = 0 } else if reading != nil { runnerRestTicks += 1 }
+        let eyes = idle && !runnerStill && reading != nil ? restEyesShut(tick: runnerRestTicks) : (shut: runnerDrawn?.shut ?? false, brief: false)
         // The stride shortens by the same ratio for every step of load (runnerStride), so a change shows at 20% as well as at
         // 80%. A curve that only steepens near the top looked the same from 5% to 50%. One pose never takes less than a tick
         // of 1/30 second, so a tick always moves exactly one pose: two at a time showed only every other pose of the gallop.
@@ -4657,9 +5099,16 @@ final class App: NSObject {
             runnerPhase += moved
         }
         let frame = runnerStill ? (idle ? 0 : restPose(sp)) : Int(runnerPhase) % GAL.count
-        if runnerDrawn.map({ $0.pose != frame || $0.idle != idle || $0.species != sp.id }) ?? true {
-            item.button?.image = runnerFrames(sp, idle: idle)[frame]
-            runnerDrawn = (pose: frame, idle: idle, species: sp.id)
+        // Held still, a moving runner shows its one telling pose of the run whichever gait it is in, and its eyes stay open.
+        let gait: Gait = runnerStill && !idle ? .run : runnerPace.gait
+        let shut = idle && !runnerStill && eyes.shut
+        showRunner(sp, frame: frame, gait: gait, shut: shut)
+        if shut && eyes.brief {
+            // A blink is over long before the next one-second tick, so the eyes are opened from here.
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.16) { [weak self] in
+                guard let self = self, let d = self.runnerDrawn, d.shut, d.gait == .rest, d.species == sp.id else { return }
+                self.showRunner(sp, frame: d.pose, gait: .rest, shut: false)
+            }
         }
         // The timer is set again only when the wanted interval moved by more than a tenth. A slow tick may come up to 100 ms
         // late, which lets the system group it with other work. The very first one comes early, for the first CPU figure.
@@ -4669,6 +5118,12 @@ final class App: NSObject {
             runnerInterval = interval
             t.schedule(deadline: .now() + first, repeating: interval, leeway: .milliseconds(slow ? 100 : 2))
         }
+    }
+    /** Put one pose in the menu bar, unless it is the one already there. */
+    func showRunner(_ sp: Sp, frame: Int, gait: Gait, shut: Bool) {
+        if let d = runnerDrawn, d.pose == frame, d.gait == gait, d.shut == shut, d.species == sp.id { return }
+        item.button?.image = runnerFrames(sp, gait: gait, shut: shut)[frame]
+        runnerDrawn = (pose: frame, gait: gait, shut: shut, species: sp.id)
     }
     func poll() {
         model.refresh()
@@ -4726,7 +5181,7 @@ final class App: NSObject {
 }
 
 /**
- * --selftest-account: cpuSince() on made-up processes, one line per case and a count at the end. It reads nothing of the
+ * --selftest-account: cpuSince() on made-up processes and commandTitle() on made-up arguments, one line per case and a count at the end. It reads nothing of the
  * real machine and opens no window, so it runs the same on any Mac. CPU figures are in ns with a span of 100 to keep the sums plain.
  */
 func accountingTest() {
@@ -4794,6 +5249,30 @@ func accountingTest() {
     r = cpuSince(table([proc(80, 1, 500, own: 0, kids: 20)]), seen: seen([proc(80, 1, 500, own: 0)]), owed: &owed, lastAt: lastAt, now: now, span: span)
     check("a debt larger than the growth keeps the rest and its time", "\(f(r[80])) \(f(owed[80]?.ns)) \(f(owed[80]?.at))", "\(f(0)) \(f(30)) \(f(now - 5))")
 
+    func name(_ argv: String...) -> String { commandTitle(argv) ?? "-" }
+    check("name: a shell line past its cd and its variables", name("/bin/zsh", "-c", "cd /home/me/acmeco && CI=1 npm test --silent"), "npm test")
+    check("name: the script, not its options or its path", name("bash", "-lc", "node --enable-source-maps /home/me/acmeco/build.mjs | tee build.log"), "node build.mjs")
+    check("name: a program given by its path", name("/bin/sh", "-c", "export A=1; /home/me/acmeco/gradlew --no-daemon assembleRelease"), "gradlew assembleRelease")
+    let snapshot = "source /home/me/.claude/shell-snapshots/snapshot-zsh-1.sh 2>/dev/null || true && \\builtin setopt NO_EXTENDED_GLOB 2>/dev/null || true && "
+    check("name: Claude Code's wrapper, by the command in its eval", name("/bin/zsh", "-c", "-l", snapshot + "eval 'cd /home/me/acmeco && npm run build > out.log 2>&1' < /dev/null && pwd -P >| /tmp/cwd"), "npm run build")
+    check("name: an option with a value of its own before the line", name("bash", "-o", "pipefail", "-c", "pytest /home/me/acmeco/tests | cat"), "pytest tests")
+    check("name: a shell line with nothing but preparation left", name("/bin/zsh", "-c", snapshot + "true"), "zsh")
+    check("name: a program and its script outside a shell", name("/usr/local/bin/node", "--inspect", "/home/me/acmeco/server.js", "--port"), "node server.js")
+    check("name: a title the program wrote over its arguments", name("npm exec acmeco-tool@1.0.0 --yes extra"), "npm exec acmeco-tool@1.0.0 --yes")
+    check("name: a shell running a file keeps the file's name", name("bash", "/home/me/acmeco/fast.sh", "-c"), "bash fast.sh")
+
+    /** A subagent's line as "task | model at the end", decoded the way the CLI sends it. */
+    func tagged(_ description: String, _ modelName: String? = nil) -> String {
+        var o: [String: Any] = ["id": "a", "description": description]
+        if let m = modelName { o["modelName"] = m }
+        guard let d = try? JSONSerialization.data(withJSONObject: o), let a = try? JSONDecoder().decode(AgentRun.self, from: d) else { return "-" }
+        return "\(a.label) | \(a.tag ?? "-")"
+    }
+    check("task: the model tag leaves the task, and its effort joins the model's name", tagged("[sonnet · high] Run the checkout tests", "Sonnet 5.6"), "Run the checkout tests | Sonnet 5.6 high")
+    check("task: without a model name the tag's own word stands in", tagged("[opus, xhigh] Find the slow query"), "Find the slow query | opus xhigh")
+    check("task: a bracket that names no effort is part of the task", tagged("[WIP] tidy the imports", "Haiku 5.5"), "[WIP] tidy the imports | Haiku 5.5")
+    check("task: a tag with nothing after it is the task", tagged("[sonnet · high]"), "[sonnet · high] | -")
+
     print("ACCOUNT \(pass)/\(total)")
 }
 
@@ -4817,12 +5296,39 @@ func runnerTest() {
     check("every step of load is faster than the one before", zip(strides, strides.dropFirst()).allSatisfy { $0 > $1 }, "\(strides)")
     let shortest = strides.map { $0 / 8 }.min() ?? 0
     check("a pose never takes less than a tick", shortest >= tick - 1e-12, "\(shortest)")
+    check("the walk and the run meet at one pace", near(runnerStride(RUN_FROM), GAIT_PACE) && near(runnerStride(RUN_FROM - 0.001), GAIT_PACE, 1e-4), "\(runnerStride(RUN_FROM)) \(runnerStride(RUN_FROM - 0.001))")
 
     var p = RunnerPace()
     let early = p.step(target: 6.9, now: 0, dt: 1)
     check("6.9 does not start a run", !early && p.idle, "\(p)")
     let started = p.step(target: 7.0, now: 1, dt: 1)
     check("7.0 starts a run at that load", started && !p.idle && p.load == 7, "\(p)")
+    check("a light load starts at a walk", p.gait == .walk, "\(p.gait)")
+    var heavy = RunnerPace()
+    _ = heavy.step(target: 50, now: 0, dt: 1)
+    check("a heavy load starts at a run", heavy.gait == .run, "\(heavy.gait)")
+    p = RunnerPace(target: 20, load: 20, idle: false)
+    for i in 0..<60 { _ = p.step(target: 60, now: Double(i) * tick, dt: tick) }
+    check("a walk breaks into a run once the load passes 35", p.gait == .run && p.load >= RUN_FROM, "\(p)")
+    p = RunnerPace(target: 32, load: 32, idle: false, running: true)
+    for i in 0..<300 { _ = p.step(target: 32, now: Double(i) * tick, dt: tick) }
+    check("a run holds at 32", p.gait == .run, "\(p)")
+    for i in 0..<300 { _ = p.step(target: 28, now: 10 + Double(i) * tick, dt: tick) }
+    check("a run falls back to a walk under 30", p.gait == .walk, "\(p)")
+    check("at rest the gait is rest", RunnerPace().gait == .rest, "\(RunnerPace().gait)")
+    p = RunnerPace(target: 20, load: 20, idle: false)
+    var at = 0.0
+    while p.gait != .run && at < 5 { _ = p.step(target: 80, now: at, dt: tick); at += tick }
+    let changedAt = at
+    while at < changedAt + GAIT_HOLD - 0.1 { _ = p.step(target: 5, now: at, dt: tick); at += tick }
+    let kept = p.gait == .run && p.load < RUN_BACK
+    while at < changedAt + GAIT_HOLD + 0.2 { _ = p.step(target: 5, now: at, dt: tick); at += tick }
+    check("a gait lasts two seconds even when the load has already fallen back", kept && p.gait == .walk, "kept \(kept) then \(p.gait) load \(p.load)")
+    let blinks = (0..<Int(NAP_AFTER)).filter { restEyesShut(tick: $0).shut }
+    let gaps = zip(blinks, blinks.dropFirst()).map { $1 - $0 }
+    check("the eyes blink briefly, at uneven gaps, before the nap", !restEyesShut(tick: 0).shut && !blinks.isEmpty && blinks.allSatisfy { restEyesShut(tick: $0).brief } && Set(gaps).count > 1, "\(blinks)")
+    let nap = restEyesShut(tick: Int(NAP_AFTER)), later = restEyesShut(tick: Int(NAP_AFTER) + 500)
+    check("after the nap begins the eyes stay shut", nap.shut && !nap.brief && later.shut && !later.brief, "\(nap) \(later)")
 
     p = RunnerPace(target: 20, load: 20, idle: false)
     _ = p.step(target: 3.9, now: 10, dt: tick)
@@ -4929,14 +5435,15 @@ if let prefix = selftest {
             fitCheck("STATUS")
             render(PanelView(model: main.model, prefs: Prefs(), nav: Nav(), book: RuleBook(), still: true), "\(prefix)-panel-dark.png")
             render(PanelView(model: main.model, prefs: Prefs(), nav: Nav(), book: RuleBook(), still: true), "\(prefix)-panel-light.png", dark: false)
-            // every species: the eight running frames and one at rest, white on the dark bar
-            let n = GAL.count + 1, k: CGFloat = 4, rows = SPECIES.count
-            let RW = runner(SPECIES[0], frame: 0, idle: true).size.width, RH = runner(SPECIES[0], frame: 0, idle: true).size.height
+            // every species: the eight running poses, the eight walking ones, one at rest and one asleep, white on the dark bar
+            let cells: [(Int, Gait, Bool)] = (0..<GAL.count).map { ($0, Gait.run, false) } + (0..<GAL.count).map { ($0, Gait.walk, false) } + [(0, Gait.rest, false), (0, Gait.rest, true)]
+            let n = cells.count, k: CGFloat = 4, rows = SPECIES.count
+            let RW = runner(SPECIES[0], frame: 0, gait: .rest).size.width, RH = runner(SPECIES[0], frame: 0, gait: .rest).size.height
             let sheet = NSImage(size: NSSize(width: RW * k * CGFloat(n), height: RH * k * CGFloat(rows)), flipped: false) { _ in
                 NSColor(white: 0.14, alpha: 1).setFill(); NSRect(x: 0, y: 0, width: RW * k * CGFloat(n), height: RH * k * CGFloat(rows)).fill()
                 for (row, sp) in SPECIES.enumerated() {
                     for i in 0..<n {
-                        let im = runner(sp, frame: i % GAL.count, idle: i == GAL.count)
+                        let im = runner(sp, frame: cells[i].0, gait: cells[i].1, shut: cells[i].2)
                         let tinted = NSImage(size: im.size, flipped: false) { r in im.draw(in: r); NSColor.white.set(); r.fill(using: .sourceAtop); return true }
                         tinted.draw(in: NSRect(x: CGFloat(i) * RW * k, y: CGFloat(rows - 1 - row) * RH * k, width: RW * k, height: RH * k))
                     }
@@ -5061,7 +5568,7 @@ func sessionTest(_ prefix: String) {
         let s = m.snap?.sessions.first { $0.pid == first.pid }
         print("SESSION \(shape(s)) | asked for detail \(m.wantDetail)")
         fitCheck("SESSION")
-        render(SessionView(s: s, cpu: s.map { m.cpuOf($0) } ?? 0, mem: s.map { m.memOf($0) } ?? 0, now: m.snap?.at ?? 0, phase: s.map { m.phase($0) } ?? .idle, off: m.detailOff, still: true), "\(prefix)-session-dark.png")
+        render(SessionView(s: s, cpu: s.map { m.cpuOf($0) } ?? 0, mem: s.map { m.memOf($0) } ?? 0, now: m.snap?.at ?? 0, phase: s.map { m.shown($0).phase } ?? .idle, started: s.map { m.shown($0).started } ?? 0, off: m.detailOff, still: true), "\(prefix)-session-dark.png")
         liveShot(main.hosting, "\(prefix)-session-live.png")
         fflush(stdout); dashboardTest(prefix)
     }
