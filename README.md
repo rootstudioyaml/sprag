@@ -111,7 +111,7 @@ Using Codex? See [Codex](#codex) below.
 
 ## Sprag Bar: every session in the macOS menu bar
 
-On a Mac, sprag also puts an animal in the menu bar. It runs faster as the agent sessions load the machine, with the CPU figure beside it. Click it to see every running Claude Code and Codex session: the model and effort, what it is doing now, context use, cost, CPU and memory, and the 5-hour and weekly limits of each account.
+On a Mac, sprag also puts an animal in the menu bar. It runs faster the busier the whole machine is, with the machine's CPU figure beside it. Click it to see every running Claude Code and Codex session: the model and effort, what it is doing now, context use, cost, CPU and memory, and the 5-hour and weekly limits of each account.
 
 <img src="https://raw.githubusercontent.com/rootstudioyaml/sprag/main/docs/sprag-bar-panel.png" width="400" alt="The Sprag Bar panel: five sessions, three working and two waiting for input. Each row shows Claude or Codex, the task, the model and effort, how long it has been in that state, CPU, memory, context use and cost.">
 

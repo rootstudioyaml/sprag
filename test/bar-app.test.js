@@ -180,6 +180,32 @@ test('the Swift source has no SwiftUI animation that repeats forever', () => {
     'repeatForever redraws the window every frame even after it closes (30% of a core); animate with a CALayer instead');
 });
 
+// The runner's old curve, (100 - load) / 60 seconds a stride, hardly changed from 5% to 50% load, and from 88% up it moved
+// two poses a tick, so every other pose of the gallop was never seen (measured: 363 single steps against 303 double ones at
+// 88 to 90%). The curve is a pure function now, and --selftest-runner checks it with the start, stop and follow rules.
+test('the runner speed is a pure function with its own self-test, and the old curve is gone', () => {
+  const src = readFileSync(BAR_SOURCE, 'utf8');
+  assert.ok(src.includes('func runnerStride('), 'the stride of a load is a pure function');
+  assert.ok(src.includes('case "--selftest-runner":'), 'runner self-test flag');
+  assert.ok(!src.includes('(100 - load) / 60'), 'the old curve skips poses near full load');
+});
+
+// A picture that runs in the menu bar all day has to stop for a user who turned on Reduce Motion in the system settings.
+test('the runner follows the Reduce Motion setting', () => {
+  assert.ok(readFileSync(BAR_SOURCE, 'utf8').includes('accessibilityDisplayShouldReduceMotion'));
+});
+
+// A session waiting for input was drawn at 0.55 opacity as a whole, which also faded the colour that warns of a nearly full
+// context and made a session that had just finished look switched off. Only marks are dimmed, and only after a long rest.
+test('a resting session tile is never faded as a whole', () => {
+  const src = readFileSync(BAR_SOURCE, 'utf8');
+  for (const name of ['SubTile', 'SessionTile']) {
+    const body = src.match(new RegExp(`struct ${name}: View \\{([\\s\\S]*?)\\n\\}`));
+    assert.ok(body, `struct ${name} is in the source`);
+    assert.ok(!body[1].includes('.opacity(phase == .idle ? 0.55 : 1)'), `${name} fades its warnings with the rest`);
+  }
+});
+
 // The CLI puts waitingFor on every session row (src/agent-activity.js). The app decodes it as an optional so a snapshot
 // from an older CLI, which has no such field, still decodes.
 test('the Swift Session decodes waitingFor as an optional string', () => {

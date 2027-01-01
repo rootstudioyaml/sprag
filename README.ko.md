@@ -88,7 +88,7 @@ Codex를 쓴다면 아래 [Codex](#codex) 절을 보십시오.
 
 ## Sprag Bar: macOS 메뉴 막대에서 모든 세션 보기
 
-Mac에서는 메뉴 막대에 동물 한 마리가 함께 뜹니다. 에이전트 세션이 기기를 많이 쓸수록 빨리 달리고 옆에 CPU 사용률이 나옵니다. 누르면 실행 중인 Claude Code와 Codex 세션이 모두 보입니다. 세션마다 모델과 effort, 지금 하는 일, 컨텍스트 사용량, 비용, CPU와 메모리가 나오고 계정별 5시간 한도와 주간 한도도 함께 나옵니다.
+Mac에서는 메뉴 막대에 동물 한 마리가 함께 뜹니다. 기기가 바쁠수록 빨리 달리고 옆에 기기 전체 CPU 사용률이 나옵니다. 누르면 실행 중인 Claude Code와 Codex 세션이 모두 보입니다. 세션마다 모델과 effort, 지금 하는 일, 컨텍스트 사용량, 비용, CPU와 메모리가 나오고 계정별 5시간 한도와 주간 한도도 함께 나옵니다.
 
 <img src="https://raw.githubusercontent.com/rootstudioyaml/sprag/main/docs/sprag-bar-panel.png" width="400" alt="Sprag Bar 패널. 세션 5개 가운데 3개는 작업 중이고 2개는 입력을 기다립니다. 줄마다 Claude인지 Codex인지, 맡은 일, 모델과 effort, 그 상태로 지난 시간, CPU, 메모리, 컨텍스트, 비용이 나옵니다.">
 
