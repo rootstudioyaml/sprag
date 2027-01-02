@@ -56,7 +56,10 @@
 <meta name="twitter:image:alt" content="Sprag logo with the line: Cut Claude Code and Codex token spend" />
 <link rel="preconnect" href="https://fonts.googleapis.com" />
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;700&display=swap" rel="stylesheet" />
+<link rel="preconnect" href="https://cdn.jsdelivr.net" crossorigin />
+<!-- assets/tokens.css @imports these two: preloading them fetches them alongside it instead of after it. Keep the URLs identical to the @import lines. -->
+<link rel="preload" as="style" href="https://fonts.googleapis.com/css2?family=Geist:wght@300..700&family=Geist+Mono:wght@400;500&family=JetBrains+Mono:wght@400;500;700&display=swap" />
+<link rel="preload" as="style" href="https://cdn.jsdelivr.net/gh/orioncactus/pretendard@v1.3.9/dist/web/variable/pretendardvariable-dynamic-subset.min.css" />
 <style>
   :root{
     --mono:"JetBrains Mono",ui-monospace,SFMono-Regular,Menlo,monospace;
@@ -860,16 +863,29 @@
   :root[lang|=ko] .steps-stage .step h3{letter-spacing:-.02em!important}
   :root:not([lang|=ko]) :is(.intro-kicker,.hero-spec,.hero-log,.support-line,.btn.pri,.btn.link,.steps-count,.eyebrow){letter-spacing:.04em!important}
   /* first load, about 1.5 s and never blocking: the kicker rule draws across, the mark settles in, the headline rises
-     (scroll-story.js splits it), then the supporting lines follow in reading order */
+     word by word, then the supporting lines follow in reading order. All of it is CSS animation, so it starts with the
+     first paint and does not wait for a script to arrive. */
   .story .intro .intro-kicker{position:relative;border-bottom-color:transparent}
   .story .intro .intro-kicker::after{content:"";position:absolute;left:0;right:0;bottom:-1px;height:1px;background:var(--line2);
-    transform-origin:0 50%;transform:scaleX(0);transition:transform 1.1s cubic-bezier(.16,.84,.24,1)}
-  .story .intro :is(.intro-kicker > span,.support-line,.sub,.actions,.hero-meta){opacity:0;transform:translateY(14px);
-    transition:opacity .7s cubic-bezier(.16,.84,.24,1) var(--d,0s),transform .9s cubic-bezier(.16,.84,.24,1) var(--d,0s)}
+    transform-origin:0 50%;animation:intro-rule 1.1s cubic-bezier(.16,.84,.24,1) both}
+  .story .intro :is(.intro-kicker > span,.support-line,.sub,.actions,.hero-meta){
+    animation:intro-fade .7s cubic-bezier(.16,.84,.24,1) var(--d,0s) both,intro-rise .9s cubic-bezier(.16,.84,.24,1) var(--d,0s) both}
+  @keyframes intro-rule{from{transform:scaleX(0)}to{transform:none}}
+  @keyframes intro-fade{from{opacity:0}to{opacity:1}}
+  @keyframes intro-rise{from{transform:translateY(14px)}to{transform:none}}
+  /* the headline's words are split in the markup and in the Korean dictionary, so they rise with the first paint
+     instead of waiting for scroll-story.js; a language switch after that swaps them in place */
+  .story .intro h1[data-split]:not([data-fill]) .w>span{transform:none;transition:none;
+    animation:intro-word 1.05s cubic-bezier(.16,.84,.24,1) calc(var(--i,0)*42ms) both}
+  @keyframes intro-word{from{transform:translateY(108%)}to{transform:none}}
+  .story.lang-switched .intro h1[data-split]:not([data-fill]) .w>span{animation:none}
+  /* a visitor who gets Korean: the first screen holds until the language is applied, then plays as usual */
+  .lang-pending .intro :is(h1,.intro-kicker > span,.support-line,.sub,.actions,.hero-meta){visibility:hidden}
+  .lang-pending.story .intro :is(.intro-kicker > span,.support-line,.sub,.actions,.hero-meta),
+  .lang-pending.story .intro h1[data-split]:not([data-fill]) .w>span{animation:none}
   .story .intro .intro-kicker > span{--d:.15s}.story .intro .support-line{--d:.5s}.story .intro .sub{--d:.6s}
   .story .intro .actions{--d:.7s}.story .intro .hero-meta{--d:.8s}
   .story .intro .intro-cue{opacity:0}
-  .story .intro.booted .intro-kicker::after,.story .intro.booted :is(.intro-kicker > span,.support-line,.sub,.actions,.hero-meta){opacity:1;transform:none}
   .story .intro.booted .intro-cue{opacity:1;transition:opacity .6s 1.2s}
   .story.story-past .intro.booted .intro-cue{opacity:0;transition-delay:0s}
   .steps-rail,.steps-mark{display:none}
@@ -1059,6 +1075,19 @@
     document.documentElement.classList.add('story');
     setTimeout(function () { if (!window.__story) document.documentElement.classList.remove('story'); }, 4000);
   }
+  /* the language is chosen here, with the rule the page applies at the end of the document, so a visitor who gets
+     Korean never watches the English first screen swap (html.lang-pending holds it) */
+  (function () {
+    var q = null, stored = null;
+    try { q = new URLSearchParams(location.search).get('lang'); } catch (e) {}
+    try { stored = localStorage.getItem('sprag.lang'); } catch (e) {}
+    var nav = (navigator.languages || [navigator.language || 'en']).join(',');
+    window.__lang0 = q || stored || (/\bko\b|ko-/i.test(nav) ? 'ko' : 'en');
+    if (window.__lang0 === 'ko') {
+      document.documentElement.classList.add('lang-pending');
+      setTimeout(function () { document.documentElement.classList.remove('lang-pending'); }, 3000);
+    }
+  })();
 </script>
 </head>
 <body>
@@ -1138,7 +1167,7 @@
   <div class="intro-stage">
     <div class="wrap intro-grid">
       <p class="intro-kicker"><span>Sprag</span><span data-k="intro.k">Model and effort routing</span></p>
-      <h1 id="intro-h" data-k="hero.h1" data-split>The delegation router for coding agents</h1>
+      <h1 id="intro-h" data-k="hero.h1" data-split class="is-split"><span class="w"><span style="--i:0">The</span></span> <span class="w"><span style="--i:1">delegation</span></span> <span class="w"><span style="--i:2">router</span></span> <span class="w"><span style="--i:3">for</span></span> <span class="w"><span style="--i:4">coding</span></span> <span class="w"><span style="--i:5">agents</span></span></h1>
       <p class="support-line" data-k="hero.support">Sprag for Claude Code + Codex</p>
       <p class="sub" data-k="hero.sub">Every task goes to the model and effort that fits it: down to Haiku for a lookup, up to higher effort or a stronger model when a cheaper run would miss. Each rule is backed by <a href="proof/">replayed cases</a> you can open, and the statusline shows what you spent and saved.</p>
       <div class="actions">
@@ -1832,7 +1861,7 @@ const KO = {
  'lab.tag':'검증 Lab',
   'spec.type':'유형','spec.typev':'위임 라우터 CLI','spec.runs':'실행 환경','spec.routes':'고르는 것','spec.routesv':'모델과 effort','spec.license':'라이선스',
   'log.1':'세션 기록을 읽습니다','log.2':'되풀이된 실패를 찾습니다','log.3':'ratchet 규칙을 제안합니다','log.4':'안전한 작업을 하위 에이전트에 맡깁니다','log.5':'지출과 절감액을 표시합니다',
-  'hero.h1':'코딩 에이전트를 위한 위임 라우터',
+  'hero.h1':'<span class="w"><span style="--i:0">코딩</span></span> <span class="w"><span style="--i:1">에이전트를</span></span> <span class="w"><span style="--i:2">위한</span></span> <span class="w"><span style="--i:3">위임</span></span> <span class="w"><span style="--i:4">라우터</span></span>',
   'hero.support':'Claude Code와 Codex용 Sprag',
   'hero.sub':'일마다 맞는 모델과 effort로 보냅니다. 조회는 Haiku로 내립니다. 싼 실행이 놓칠 일은 effort나 모델을 올립니다. 규칙마다 직접 열어 볼 수 있는 <a href="proof/">재생 사례</a>가 있고 쓴 금액과 아낀 금액은 상태줄에 나옵니다.',
   'sl.label':'상태줄 출력 예시',
@@ -1935,12 +1964,13 @@ const META = {
 
 let lang = 'en';
 function setLang(next, remember){
+  if (remember) document.documentElement.classList.add('lang-switched');   /* a switch swaps the headline in place */
   lang = (next === 'ko') ? 'ko' : 'en';
   if (window.__fillLab) setTimeout(window.__fillLab, 0);
   const dict = lang === 'ko' ? KO : EN;
   document.querySelectorAll('[data-k]').forEach(el => {
     const v = dict[el.dataset.k];
-    if(v !== undefined) el.innerHTML = v;
+    if(v !== undefined && el.innerHTML !== v) el.innerHTML = v;   /* untouched text keeps its nodes, so nothing replays */
   });
   document.documentElement.lang = lang;
   // The comparison video carries burned-in captions, so each language has its own file.
@@ -2022,7 +2052,8 @@ function bindKoreanPhrases(){
   try{ stored = localStorage.getItem('sprag.lang'); }catch(e){}
   const nav = (navigator.languages || [navigator.language || 'en']).join(',');
   const guess = /\bko\b|ko-/i.test(nav) ? 'ko' : 'en';
-  setLang(q || stored || guess, false);
+  setLang(window.__lang0 || q || stored || guess, false);
+  document.documentElement.classList.remove('lang-pending');
 })();
 
 document.querySelectorAll('.lang button').forEach(b =>
