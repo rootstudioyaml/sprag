@@ -5,7 +5,7 @@ This list is the input to `scripts/upstream-watch.mjs`. It is compiled from the 
 ## (a) Claude Code settings.json keys
 
 - `statusLine` (`command`, `refreshInterval`, `type`) is written and repaired in `~/.claude/settings.json`; used by `src/installer.js:417` and `src/installer.js:484`.
-- `hooks.SessionStart`, `hooks.UserPromptSubmit`, `hooks.PostToolUse`, `hooks.PreToolUse` are written as arrays of `{ matcher, hooks: [{ type: 'command', command, timeout }] }`; used by `src/installer.js:513` and `src/hook-manager.js:76`.
+- `hooks.SessionStart`, `hooks.UserPromptSubmit`, `hooks.PostToolUse`, `hooks.PreToolUse` are written as arrays of `{ matcher, hooks: [{ type: 'command', command, timeout }] }`; used by `src/installer.js:513` and `src/hook-manager.js:76`. `hooks.SubagentStart` and `hooks.SubagentStop` are written the same way without a `matcher`; used by `src/installer.js:1335`.
 - `autoCompactWindow` (number or `"auto"`) at the top level, plus `modelSettings[<canonical model id>].autoCompactWindow` (Claude Code 2.1.288+); read and written by `src/compact-window.js:199` and `src/compact-window.js:377`.
 - Settings precedence that sprag mirrors: managed policy, local project, project, user `settings.json`; used by `src/compact-window.js:22`.
 - `claudeMdExcludes` (array of path patterns) is appended to skip generated Cowork copies; used by `src/cowork-sync.js:236`.
@@ -36,14 +36,19 @@ This list is the input to `scripts/upstream-watch.mjs`. It is compiled from the 
 - SessionStart and UserPromptSubmit hooks that print context for the model; used by `src/installer.js:513` and `src/route-inject.js:168`.
 - Edit and Write tool names with `tool_input.file_path` in the doc2md guard; used by `src/doc2md.cjs:964`.
 - `hook_event_name`, `agent_id`, `session_id` in follow-up tracking; used by `src/route-follow.js:193` and `src/route-follow.js:207`.
+- SubagentStop payload `{ session_id, agent_id, agent_type, agent_transcript_path, last_assistant_message }`, where `session_id` is the parent session's. Checked on Claude Code 2.1.357: when the hook runs the transcript already holds the run's last `SubagentHandback` tool_use (its tool_result is not written yet) and `last_assistant_message` carries the report text. Empty stdout and exit 0 let the subagent stop; used by `src/delegation-verdict.js:326` and `src/commands/delegate.js:86`. `last_assistant_message` is the first place the stop marker (`[sprag:stopped ...]`) is looked for; used by `src/delegation-verdict.js:341`.
+- PostToolUse for `Agent` fires when a subagent is launched in the background (`tool_response.status` is `async_launched`, also in `--print` mode), before that run's SubagentStop. The report then reaches the parent as a UserPromptSubmit whose `prompt` starts with `<agent-message from=`, after the SubagentStop hooks have finished (checked on 2.1.357). That prompt hook is where a notice about the run is handed over; used by `src/commands/brief.js:81` and `src/delegation-verdict.js:477`.
 - Plugin/mod hook manifests `mod/*/hooks/hooks.json` with `modules`, and `.claude-plugin/plugin.json`; used by `package.json:26`.
 
 ## (d) Transcript JSONL
 
 - Location `~/.claude/projects/<munged cwd>/<sessionId>.jsonl`; used by `src/parser.js:10`.
-- Subagent transcripts at `<sessionId>/subagents/agent-<id>.jsonl` and `.meta.json` with `agentType`, `description`, `toolUseId`, `spawnDepth`; used by `src/subagent-records.js:11`.
+- Subagent transcripts at `<sessionId>/subagents/agent-<id>.jsonl` and `.meta.json` with `agentType`, `description`, `toolUseId`, `spawnDepth`; used by `src/subagent-records.js:11`. `spawnDepth` is 1 for a subagent the main session started and higher for a nested one, and `description` is the Agent call's; used by `src/delegation-verdict.js:356` and `src/subagent-records.js:185`.
 - Entry fields `type` (`user`, `assistant`, `attachment`), `timestamp`, `sessionId`, `requestId`, `cwd`, `isSidechain`, `toolUseResult`; used by `src/parser.js:44` and `src/session-records.js:106`.
 - `message.id`, `message.model` (including `<synthetic>`), `message.usage` with `input_tokens`, `output_tokens`, `cache_creation_input_tokens`, `cache_read_input_tokens`, `cache_creation.ephemeral_5m_input_tokens`, `ephemeral_1h_input_tokens`; used by `src/parser.js:55`.
+- `message.stop_reason` of the last assistant entry, `max_tokens` when the response hit the output limit; used by `src/delegation-verdict.js:342`.
+- The `input.message` of the last `SubagentHandback` tool_use is the report a subagent returns; used by `src/delegation-verdict.js:162`.
+- `tool_result` blocks with `is_error: true`, and the result texts of calls that never ran (`doesn't want to proceed`, `tool use was rejected`, `[Tool call not completed`, `This call has not run`), which are not counted as errors; used by `src/delegation-verdict.js:150`.
 - Gateway-shaped usage keys `inference_geo`, `iterations`, `speed`; used by `src/parser.js:19`.
 - Attachment entries `ultra_effort_enter` and `ultra_effort_exit`, and the command output strings `Ultracode on (...`, `Ultracode off`, `Current effort level: ...` and `Effort level: auto ...` (with the ` · Ultracode on` / ` · Ultracode off` suffix), plus the pre-2.1.302 `Set effort level to ultracode ...`; used by `src/ultracode.js:76` and `src/ultracode.js:128`.
 - Streaming duplicates share a `requestId`; sprag keeps the last one; used by `src/parser.js:27`.

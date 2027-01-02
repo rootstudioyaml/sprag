@@ -121,6 +121,7 @@ export async function collectSubagentRun(jsonlPath) {
     agentType: null,
     toolUseId: null,
     spawnDepth: null,
+    description: null,
     model: null,
     calls: records.length,
     out: 0,
@@ -181,6 +182,7 @@ export async function collectSubagentRun(jsonlPath) {
     run.agentType = meta.agentType ?? null;
     run.toolUseId = meta.toolUseId ?? null;
     run.spawnDepth = meta.spawnDepth ?? null;
+    run.description = meta.description ?? null;
   }
   // A raise is sprag's own doing, so route-scan counts these runs and their
   // cost apart from any rule (see effortRaises there).

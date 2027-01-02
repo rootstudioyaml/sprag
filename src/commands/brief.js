@@ -16,7 +16,9 @@
  * and reminds once about delegating after two code files edited directly, and once on
  * a prompt that reads as an implementation request (src/impl-follow.js), and
  * suggests once a ratchet rule for an error that keeps coming back, in this
- * session or across sessions (src/ratchet-follow.js).
+ * session or across sessions (src/ratchet-follow.js), and passes on the notices
+ * about delegated runs that stopped early
+ * (src/delegation-verdict.js; --hook passes on the ones still waiting).
  */
 
 import { readStdinJson } from '../stdin-payload.js';
@@ -28,7 +30,8 @@ export async function run({ hasFlag }) {
       // PostToolUse: a nudge is context for the model, so it goes out as
       // hookSpecificOutput; nothing is printed when there is nothing to say.
       // Three followers see the same payload (lookups after a hint, edits without
-      // a delegation, errors that recur); their notices go out as one context block.
+      // a delegation, errors that recur), and delegated runs flagged when they
+      // stopped wait in a queue; all notices go out as one context block.
       const payload = readStdinJson() || {};
       const notes = [];
       try {
@@ -46,6 +49,10 @@ export async function run({ hasFlag }) {
         const nudge = await ratchetFollowToolUse(payload);
         if (nudge) notes.push(nudge);
       } catch (e) { debug('brief:hook-tool-ratchet', e); }
+      try {
+        const { drainVerdictNotices } = await import('../delegation-verdict.js');
+        notes.push(...await drainVerdictNotices(payload));
+      } catch (e) { debug('brief:hook-tool-verdict', e); }
       if (notes.length) {
         console.log(JSON.stringify({ hookSpecificOutput: { hookEventName: 'PostToolUse', additionalContext: notes.join('\n\n') } }));
       }
@@ -67,6 +74,12 @@ export async function run({ hasFlag }) {
       const out = await runBrief({ sessionId: ctx.session_id, transcriptPath: ctx.transcript_path, root: ctx.cwd || process.cwd() });
       if (out) parts.push(out);
     } catch (e) { debug('brief:hook', e); /* briefing is best-effort — never block a prompt */ }
+    // Delegated runs flagged since the last tool call (a background run that
+    // ended between turns). Independent of `sprag routing`.
+    try {
+      const { drainVerdictNotices } = await import('../delegation-verdict.js');
+      parts.push(...await drainVerdictNotices(ctx));
+    } catch (e) { debug('brief:verdict', e); }
     // State the matching delegation rule as a fact about this request. Registered
     // rules were going unused because applying one meant scanning a list and
     // resolving it against a general "don't spawn subagents" instruction; naming

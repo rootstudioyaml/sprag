@@ -4,14 +4,16 @@
  * a ratchet pointer, and paths the session already read.
  *
  *   sprag delegate            # status
- *   sprag delegate on|off     # register / remove the PreToolUse and SubagentStart hooks
+ *   sprag delegate on|off     # register / remove the PreToolUse, SubagentStart and SubagentStop hooks
+ *   sprag delegate verify on|off  # check when a delegated run ends whether it stopped early
  *   sprag delegate --hook     # PreToolUse entry point
  *   sprag delegate --subagent-start  # SubagentStart entry point (auto mode delivery)
+ *   sprag delegate --subagent-stop   # SubagentStop entry point (run verdict, prints nothing)
  */
 
 
 /**
- * Whether the PreToolUse hook (and its SubagentStart partner) is actually in settings.json, and why not when
+ * Whether the PreToolUse hook (and its SubagentStart and SubagentStop partners) is actually in settings.json, and why not when
  * it is not.
  *
  * Reporting "on" from config alone while the hook itself is missing would tell
@@ -26,7 +28,7 @@ async function hookState() {
     const { delegationGuardHookState } = await import('../installer.js');
     return delegationGuardHookState();
   } catch {
-    return { registered: false, subagentStart: false };
+    return { registered: false, subagentStart: false, subagentStop: false };
   }
 }
 
@@ -78,6 +80,20 @@ export async function run({ args, hasFlag }) {
     return;
   }
 
+  // SubagentStop path: judge the finished run and leave the notice for the main
+  // session (delegation-verdict.js). Any output here could hold the subagent
+  // back, so it never prints, whatever the outcome.
+  if (hasFlag?.('--subagent-stop') || sub === '--subagent-stop') {
+    try {
+      const { readStdinJson } = await import('../stdin-payload.js');
+      const payload = readStdinJson();
+      if (!payload) return;
+      const { recordVerdict } = await import('../delegation-verdict.js');
+      await recordVerdict(payload);
+    } catch { /* the run stays unjudged */ }
+    return;
+  }
+
   const { userLanguage } = await import('../config.js');
   const lang = userLanguage();
 
@@ -85,6 +101,11 @@ export async function run({ args, hasFlag }) {
   // off by the second word so it never mixes with the on/off PreToolUse guard.
   if (sub === 'agents') {
     await agentsCommand(args[2], lang);
+    return;
+  }
+
+  if (sub === 'verify') {
+    await verifyCommand(args[2], lang);
     return;
   }
 
@@ -120,9 +141,10 @@ export async function run({ args, hasFlag }) {
     setDelegateEnabled(true);
     console.log(`✓ PreToolUse hook ${res.action} (${res.path})`);
     console.log(lang === 'ko' ? '  SubagentStart 훅도 함께 등록했습니다 (auto 모드 전달용).' : '  SubagentStart hook registered too (delivery in auto mode).');
+    console.log(lang === 'ko' ? '  SubagentStop 훅도 함께 등록했습니다 (위임 결과 검증용).' : '  SubagentStop hook registered too (checks delegated runs when they end).');
     console.log(lang === 'ko'
-      ? '다음 서브에이전트 위임부터 프롬프트에 상한과 필요한 경우 한국어 지침, 최근에 읽은 경로가 덧붙습니다. effort 없이 Sonnet에 보낸 위임은 high로 올립니다.'
-      : 'From the next delegation, prompts get bounds, Korean guidance when it applies, and already-touched paths appended. A Sonnet delegation sent without an effort runs at high.');
+      ? '다음 서브에이전트 위임부터 프롬프트에 상한과 멈춤 표지 안내(위임 검증이 켜져 있을 때), 필요한 경우 한국어 지침, 최근에 읽은 경로가 덧붙습니다. effort 없이 Sonnet에 보낸 위임은 high로 올립니다.'
+      : 'From the next delegation, prompts get bounds, a request to mark a report that stopped early (while the delegation check is on), Korean guidance when it applies, and already-touched paths appended. A Sonnet delegation sent without an effort runs at high.');
     return;
   }
 
@@ -143,27 +165,59 @@ export async function run({ args, hasFlag }) {
   const { koreanStyleEnabled } = await import('../korean-style.js');
   const enabled = delegateEnabled();
   const byDefault = enabled && !delegateDecided();
-  const { registered: hookOn, subagentStart, reason } = await hookState();
+  const { registered: hookOn, subagentStart, subagentStop, reason } = await hookState();
+  const { verdictEnabled } = await import('../delegation-verdict.js');
+  const verifyOn = verdictEnabled();
+  const hookMissing = !hookOn || !subagentStart || (verifyOn && !subagentStop);
   if (lang === 'ko') {
     console.log(`delegate: ${enabled ? 'on' : 'off'}${byDefault ? ' (기본값)' : ''}, hook ${hookOn ? '등록됨' : '미등록'}`);
     if (reason) console.log(`  settings.json: ${reason}`);
     console.log(`SubagentStart 훅: ${subagentStart ? '등록됨' : '미등록 (auto 모드에서 덧붙임이 전달되지 않습니다)'}`);
+    console.log(`위임 검증: ${verifyOn ? 'on' : 'off'}, SubagentStop 훅 ${subagentStop ? '등록됨' : '미등록'}`);
     console.log(`bounds 파일: ${BOUNDS_PATH}`);
     console.log(koreanStyleEnabled()
       ? 'korean 지침이 켜져 있어서 한글이 들어간 위임 프롬프트에는 같은 지침이 함께 붙습니다.'
       : 'korean 지침이 꺼져 있어서 위임 프롬프트에는 상한과 경로 안내만 붙습니다.');
-    if (enabled && (!hookOn || !subagentStart)) console.log('훅을 등록하려면: sprag delegate on');
+    if (enabled && hookMissing) console.log('훅을 등록하려면: sprag delegate on');
     console.log(enabled ? '끄기: sprag delegate off' : '켜기: sprag delegate on');
   } else {
     console.log(`delegate: ${enabled ? 'on' : 'off'}${byDefault ? ' (default)' : ''}, hook ${hookOn ? 'registered' : 'not registered'}`);
     if (reason) console.log(`  settings.json: ${reason}`);
     console.log(`SubagentStart hook: ${subagentStart ? 'registered' : 'not registered (auto mode will not deliver the appendix)'}`);
+    console.log(`delegation check: ${verifyOn ? 'on' : 'off'}, SubagentStop hook ${subagentStop ? 'registered' : 'not registered'}`);
     console.log(`bounds file: ${BOUNDS_PATH}`);
     console.log(koreanStyleEnabled()
       ? 'Korean guidance is on, so a delegation prompt containing Hangul also gets that guidance appended.'
       : 'Korean guidance is off, so delegation prompts only get bounds and touched-path notes appended.');
-    if (enabled && (!hookOn || !subagentStart)) console.log('Register the hooks with: sprag delegate on');
+    if (enabled && hookMissing) console.log('Register the hooks with: sprag delegate on');
     console.log(enabled ? 'Disable with: sprag delegate off' : 'Enable with: sprag delegate on');
+  }
+}
+
+/** `delegate verify on|off`. Anything else prints the usage and changes nothing. */
+async function verifyCommand(action, lang) {
+  const ko = lang === 'ko';
+  if (action !== 'on' && action !== 'off') {
+    console.log(ko ? '사용법: sprag delegate verify on|off' : 'Usage: sprag delegate verify on|off');
+    return;
+  }
+  const { setVerdictEnabled } = await import('../delegation-verdict.js');
+  setVerdictEnabled(action === 'on');
+  if (action === 'off') {
+    console.log(ko
+      ? '✓ 위임 검증을 껐습니다. 끝난 위임 실행을 더 이상 판정하지 않습니다.'
+      : '✓ Delegation check is off. Finished runs are no longer judged.');
+    return;
+  }
+  console.log(ko
+    ? '✓ 위임 검증을 켰습니다. 위임 실행이 끝내지 못하고 멈추면 메인 세션에 한 번 알립니다.'
+    : '✓ Delegation check is on. The main session is told once when a delegated run stops early.');
+  const { subagentStopHookRegistered } = await import('../installer.js');
+  const { delegateEnabled } = await import('../delegation-guard.js');
+  if (!subagentStopHookRegistered() || !delegateEnabled()) {
+    console.log(ko
+      ? '  SubagentStop 훅이 등록되지 않았거나 delegate 가 꺼져 있어 아직 동작하지 않습니다. 실행: sprag delegate on'
+      : '  It is not active yet: the SubagentStop hook is not registered or delegate is off. Run: sprag delegate on');
   }
 }
 

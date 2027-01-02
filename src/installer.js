@@ -1181,6 +1181,11 @@ const DELEGATION_GUARD_HOOK_COMMAND = `${CLI} delegate --hook`;
 // PreToolUse entry because the guard only queues text when this one is there.
 const SUBAGENT_START_HOOK_COMMAND = `${CLI} delegate --subagent-start`;
 
+// The SubagentStop hook that judges a delegated run when it ends (see
+// delegation-verdict.js). Part of the guard's install and remove; it prints
+// nothing and never blocks the stop.
+const SUBAGENT_STOP_HOOK_COMMAND = `${CLI} delegate --subagent-stop`;
+
 /**
  * Whether a settings.json hook command is the SubagentStart half of the guard.
  * Whole-token comparison like isDelegationGuardHookCommand, so `--hook` and
@@ -1189,6 +1194,12 @@ const SUBAGENT_START_HOOK_COMMAND = `${CLI} delegate --subagent-start`;
 export function isSubagentStartHookCommand(command) {
   return typeof command === 'string'
     && isOurSubcommand(command, 'delegate', '--subagent-start');
+}
+
+/** Whether a settings.json hook command is the SubagentStop check. Whole-token comparison, as above. */
+export function isSubagentStopHookCommand(command) {
+  return typeof command === 'string'
+    && isOurSubcommand(command, 'delegate', '--subagent-stop');
 }
 
 /**
@@ -1230,9 +1241,10 @@ export function delegationGuardHookState() {
   if (read.state === 'unusable') return { registered: false, path: file, reason: read.reason };
   const settings = read.settings;
   const list = settings?.hooks?.PreToolUse;
-  if (list === undefined) return { registered: false, path: file };
+  const subagentStop = subagentStopHookRegistered();
+  if (list === undefined) return { registered: false, subagentStop, path: file };
   if (!Array.isArray(list)) {
-    return { registered: false, path: file, reason: 'hooks.PreToolUse is not an array — fix settings.json manually' };
+    return { registered: false, subagentStop, path: file, reason: 'hooks.PreToolUse is not an array — fix settings.json manually' };
   }
   return {
     registered: list.some((m) => Array.isArray(m?.hooks) && m.hooks.some((h) => isDelegationGuardHookCommand(h?.command))),
@@ -1240,6 +1252,8 @@ export function delegationGuardHookState() {
     // mode falls back to the rewrite it denies, so a status that only looked at
     // PreToolUse would call a half-installed guard healthy.
     subagentStart: subagentStartHookRegistered(),
+    // Without the SubagentStop half, delegated runs are not checked.
+    subagentStop,
     path: file,
   };
 }
@@ -1251,14 +1265,23 @@ export function delegationGuardHookState() {
  * file reads as not registered.
  */
 export function subagentStartHookRegistered() {
+  return hookRegistered('SubagentStart', isSubagentStartHookCommand);
+}
+
+/** Whether our SubagentStop hook is in ~/.claude/settings.json; an unusable file reads as not registered. */
+export function subagentStopHookRegistered() {
+  return hookRegistered('SubagentStop', isSubagentStopHookCommand);
+}
+
+function hookRegistered(event, isOurs) {
   try {
     const file = join(claudeUserDir(), 'settings.json');
     if (!existsSync(file)) return false;
     const read = readSettings(file);
     if (read.state !== 'ok') return false;
-    const list = read.settings?.hooks?.SubagentStart;
+    const list = read.settings?.hooks?.[event];
     if (!Array.isArray(list)) return false;
-    return list.some((m) => Array.isArray(m?.hooks) && m.hooks.some((h) => isSubagentStartHookCommand(h?.command)));
+    return list.some((m) => Array.isArray(m?.hooks) && m.hooks.some((h) => isOurs(h?.command)));
   } catch {
     return false;
   }
@@ -1285,6 +1308,9 @@ export function installDelegationGuardHook() {
   if (settings.hooks.SubagentStart !== undefined && !Array.isArray(settings.hooks.SubagentStart)) {
     return { path: file, action: 'skipped', reason: 'hooks.SubagentStart is not an array — fix settings.json manually' };
   }
+  if (settings.hooks.SubagentStop !== undefined && !Array.isArray(settings.hooks.SubagentStop)) {
+    return { path: file, action: 'skipped', reason: 'hooks.SubagentStop is not an array — fix settings.json manually' };
+  }
   const list = Array.isArray(settings.hooks.PreToolUse) ? settings.hooks.PreToolUse : [];
   const already = list.some((m) =>
     Array.isArray(m?.hooks) && m.hooks.some((h) => isDelegationGuardHookCommand(h?.command)),
@@ -1293,7 +1319,11 @@ export function installDelegationGuardHook() {
   const startAlready = startList.some((m) =>
     Array.isArray(m?.hooks) && m.hooks.some((h) => isSubagentStartHookCommand(h?.command)),
   );
-  if (already && startAlready) return { path: file, action: 'exists' };
+  const stopList = Array.isArray(settings.hooks.SubagentStop) ? settings.hooks.SubagentStop : [];
+  const stopAlready = stopList.some((m) =>
+    Array.isArray(m?.hooks) && m.hooks.some((h) => isSubagentStopHookCommand(h?.command)),
+  );
+  if (already && startAlready && stopAlready) return { path: file, action: 'exists' };
 
   if (!already) {
     list.push({
@@ -1307,6 +1337,12 @@ export function installDelegationGuardHook() {
       hooks: [{ type: 'command', command: SUBAGENT_START_HOOK_COMMAND, timeout: 10 }],
     });
     settings.hooks.SubagentStart = startList;
+  }
+  if (!stopAlready) {
+    stopList.push({
+      hooks: [{ type: 'command', command: SUBAGENT_STOP_HOOK_COMMAND, timeout: 10 }],
+    });
+    settings.hooks.SubagentStop = stopList;
   }
   {
     const writeProblem = writeSettings(file, settings);
@@ -1326,11 +1362,13 @@ export function removeDelegationGuardHook() {
   // matcher into one group, so filtering whole groups took the other tool's
   // hook with ours whenever we were installed second. v3.46.1 and v3.51.0 both
   // record that failure; a group survives here as long as something of
-  // somebody else's is left in it. The SubagentStart entry goes the same way.
+  // somebody else's is left in it. The SubagentStart and SubagentStop entries go
+  // the same way.
   let touched = false;
   for (const [event, isOurs] of [
     ['PreToolUse', isDelegationGuardHookCommand],
     ['SubagentStart', isSubagentStartHookCommand],
+    ['SubagentStop', isSubagentStopHookCommand],
   ]) {
     const list = settings?.hooks?.[event];
     if (!Array.isArray(list)) continue;

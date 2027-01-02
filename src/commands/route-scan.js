@@ -227,6 +227,16 @@ export async function run({ args, hasFlag, numArg }) {
         // what the model reads.
         console.log(`      ${mr.composeRuleText(r.rule, r, lang)}`);
       });
+      // What the SubagentStop check saw (src/delegation-verdict.js), all rules together.
+      try {
+        const v = (await import('../delegation-verdict.js')).verdictStats({ days: 14 });
+        if (v.runs > 0) {
+          const pct = Math.round((v.failed / v.runs) * 100);
+          console.log(lang === 'ko'
+            ? `위임 검증 (최근 14일): 실행 ${v.runs}건 중 멈춤 신호 ${v.failed}건 (${pct}%) · 상한 ${v.cap}건 · 막힘 ${v.blocked}건 · 실패 반복 ${v.error}건 · 출력 끊김 ${v.truncated}건`
+            : `delegation checks (last 14 days): ${v.failed} of ${v.runs} runs flagged (${pct}%) · cap ${v.cap} · blocked ${v.blocked} · repeated failure ${v.error} · truncated ${v.truncated}`);
+        }
+      } catch (e) { debug('route-scan:verdict-stats', e); }
       // Runs on a model id we cannot price never reach the aggregate, so a
       // rule whose tier runs entirely on such an id reads as "never fired".
       // Say so here rather than leaving the zero unexplained.

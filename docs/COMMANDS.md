@@ -73,11 +73,12 @@ The output language is decided once, at install time: a terminal install propose
 
 ## `sprag delegate` — rewrite Task/Agent prompts before they spawn
 
-On by default since v3.104.0. `sprag install` registers a PreToolUse hook on `Task`/`Agent` (plus a SubagentStart hook, see below) and says what it appends the first time; `sprag delegate off` turns it off and that choice survives upgrades (`SPRAG_NO_DELEGATE=1` skips it during a scripted install). The hook appends up to four sections to the delegation prompt, each conditional on its own:
+On by default since v3.104.0. `sprag install` registers a PreToolUse hook on `Task`/`Agent` (plus a SubagentStart hook, see below) and says what it appends the first time; `sprag delegate off` turns it off and that choice survives upgrades (`SPRAG_NO_DELEGATE=1` skips it during a scripted install). The hook appends up to five sections to the delegation prompt, each conditional on its own:
 
 | Section | Condition |
 |---|---|
 | Bounds and output shape | Always, whenever `presets/delegation/bounds.md` is present (it ships with the package) |
+| Stopping early | The delegation check is on **and** its SubagentStop hook is registered (see below). About 130 tokens per delegation (524 characters) |
 | Korean style guidance | Hangul makes up at least 10% of the prompt's letters (Hangul plus Latin; an English prompt quoting a few Korean strings stays below that), it names a `.ko.*` target, or says `in Korean`, **and** `korean` is on — off skips this section even for a Korean prompt |
 | Ratchet rules | `~/.claude/ratchet.md` exists **and** `~/.claude/CLAUDE.md` does not already `@`-import it |
 | Already-touched paths | The calling session's transcript tail has at least one `Read`/`Edit`/`MultiEdit`/`Write`/`NotebookEdit`/`Grep`/`Glob` path inside the current working directory. Files only: a `Grep`/`Glob` argument that turns out to be a directory is dropped, since a directory offered as something to read costs the subagent one capped tool call. Paths are dropped when they hold anything that could break the rendered line (control characters, Unicode line separators, a backtick), since the list is one path per line inside a prompt. At most 15, most recent first |
@@ -85,6 +86,20 @@ On by default since v3.104.0. `sprag install` registers a PreToolUse hook on `Ta
 The bounds section's tool-call cap depends on the target: 8 tool calls / 1,500 output tokens when `model` (or, absent that, `subagent_type`) matches `haiku`, otherwise 20 tool calls / 8,000 output tokens. When the prompt of the current turn matched a delegation rule, that rule's own calibrated cap for the tier replaces the default, so the subagent is given the same limit the routing hint stated to the main model. An implementation hand-off (an implementing target whose prompt reads as an implementation specification and does not declare itself read-only) gets no output-token cap, and a tool-call budget stated in the prompt still holds.
 
 In Claude Code's auto mode a PreToolUse hook that changes a call's input without a permission decision gets the call denied, and the model has to send the same delegation again. There the appendix is not added to the prompt. The PreToolUse hook parks it in the `subagent-context/` directory in the state directory, one file per entry so parallel delegations cannot overwrite each other (entries expire after 120 seconds, at most 20 kept), and the SubagentStart hook (`sprag delegate --subagent-start`, registered by the same `delegate on` or install) hands it to the subagent as additional context. A delegation that also needs an effort or model raise still rewrites the input, because those fields can only travel that way, and without the SubagentStart hook registered the guard keeps the rewrite. `sprag delegate` status shows whether the SubagentStart hook is registered.
+
+The same install registers a SubagentStop hook (`sprag delegate --subagent-stop`) that checks, the moment a delegated run ends, whether it stopped early. The first source is the run itself: the `Stopping early` section asks a subagent that stops before the task is complete to put a marker alone on the first line of its report. The section is appended only while the check is on and the hook is registered, because nothing else reads the marker. Two more signals are measured from the transcript, so a run that says nothing is still caught.
+
+| Signal | When | What the notice advises |
+|---|---|---|
+| `[sprag:stopped cap]` | The run reached its cap before finishing | Keep the finished part. Only when the rest is needed, delegate that part once more to the same agent with the effort one level up |
+| `[sprag:stopped blocked]` | A tool, permission or network refusal, or a missing input, stopped it | Remove the cause first. A stronger model stops at the same place |
+| `[sprag:stopped error]` | The same failure came back twice, or the design did not fit the code | Move up one tier, or take it over in the main model when the session has no higher tier to delegate to |
+| Tool errors (measured) | At least two tool results were errors and they are more than half of all results. Calls the user refused, interrupted work and calls that never ran do not count as errors | Same as blocked, with the counts |
+| Truncated (measured) | The last response was cut off at the output limit | Check what is missing, then split the scope or raise the effort one level |
+
+Tool-error density, which `route-scan` uses for rule health, is not a signal here: of 532 local runs it flagged 30, and most of those had finished their task.
+
+A flagged run that the main session started itself gets one notice in that session, with the session's next tool result or prompt. A run started by another subagent is logged but not announced, and the hook never blocks a subagent from stopping. Every verdict is one line in `delegation-verdicts.jsonl` in the state directory: ids, agent type, model, counts and signals, never the prompt or the report. `sprag route-scan rules` sums up the last 14 days. Notices wait in the `delegation-verdicts/` directory beside it (they expire after 30 minutes, at most 50 kept). The check is on by default whenever `delegate` is on and does not depend on `sprag routing`; `sprag delegate verify off` turns it off and `sprag delegate verify on` turns it back on.
 
 Two limits worth knowing before relying on this:
 

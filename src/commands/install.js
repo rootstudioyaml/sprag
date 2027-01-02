@@ -391,20 +391,33 @@ export async function run({ hasFlag }) {
       } else {
         const { installDelegationGuardHook } = await import('../installer.js');
         const res = installDelegationGuardHook();
+        // `delegate verify off` keeps the SubagentStop entry registered but idle,
+        // so the lines about the check are only printed while it is on.
+        const verifyOn = (await import('../delegation-verdict.js')).verdictEnabled();
         console.log('');
         console.log(res.action === 'skipped'
           ? `  delegate: ${res.reason}`
           : `  delegate: PreToolUse hook ${res.action} (${res.path})`);
         if (res.action !== 'skipped') {
-          // The partner entry, so the user sees both hooks the guard registers.
+          // The partner entries, so the user sees every hook the guard registers.
           console.log(lang === 'ko'
             ? '            SubagentStart 훅도 함께 등록합니다. auto 모드에서는 입력을 고치면 호출이 거부되므로 이 훅이 같은 덧붙임을 전달합니다.'
             : '            plus a SubagentStart hook: auto mode denies a call whose input was changed, so that hook delivers the same appendix instead.');
+          if (verifyOn) {
+            console.log(lang === 'ko'
+              ? '            SubagentStop 훅도 함께 등록합니다. 위임 실행이 끝나면 멈춤 표지와 도구 오류를 확인하고 끝내지 못한 실행을 메인 세션에 한 번 알립니다.'
+              : '            plus a SubagentStop hook: when a delegated run ends it reads the stop marker and the tool errors, and tells the main session once about a run that stopped early.');
+          }
         }
         if (res.action !== 'skipped' && res.action !== 'exists') {
           console.log(lang === 'ko'
             ? '            서브에이전트 위임 프롬프트에 룰이 정한 상한과 이미 읽은 경로를 덧붙입니다.'
             : '            appends the rule\'s caps and already-read paths to every subagent delegation prompt.');
+          if (verifyOn) {
+            console.log(lang === 'ko'
+              ? '            끝내지 못하고 멈출 때 보고 첫 줄에 표지를 적어 달라는 짧은 안내도 함께 덧붙입니다.'
+              : '            also appends a short section asking the subagent to mark the first line of its report when it stops early.');
+          }
           console.log(lang === 'ko'
             ? '            effort 없이 Sonnet에 보낸 위임은 high로 올립니다(실측: 여러 파일 조회 medium 0/3, high 2/3). 상태줄 맨 위 🔬🔥 Effort guard 줄이 그 횟수이고 조용한 오답을 막는 품질 장치라 금액은 주장하지 않습니다.'
             : '            a Sonnet delegation sent without an effort runs at high (measured: multi-file lookup 0/3 at medium, 2/3 at high). The statusline counts them on its top line as 🔬🔥 Effort guard; it is a quality measure against silently wrong results, so no amount is claimed.');

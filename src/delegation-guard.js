@@ -51,6 +51,32 @@ export const BOUNDS_PATH = join(packageRoot, 'presets', 'delegation', 'bounds.md
 const DELEGATION_MARKER = '<!-- sprag:delegation -->';
 
 /**
+ * Asks a subagent to say on the first line of its report that it stopped early,
+ * and why. delegation-verdict.js reads the line back when the run ends. The
+ * wording was tried on real haiku and sonnet delegations before it shipped;
+ * STOP_MARKER_RE has to accept every marker listed here and no other.
+ */
+export const STOP_MARKER_SECTION = `## Stopping early
+
+If you stop before the task is complete, put one of these markers alone on the first line of your final report and write the report under it:
+
+[sprag:stopped cap]      you reached the cap before finishing
+[sprag:stopped blocked]  something outside your control stopped the work: a tool, permission or network refusal, or a missing input
+[sprag:stopped error]    the same failure came back twice and you could not get past it, or the design does not fit the code
+
+Write no marker when the task is complete.`;
+
+/** A whole line that is one stop marker, with or without backticks around it. */
+export const STOP_MARKER_RE = /^\s*`?\[sprag:stopped (cap|blocked|error)\]`?\s*$/;
+
+/** The reason a report's first non-blank line gives for stopping early, or null. A marker further down is a quote. */
+export function stopMarkerOf(text) {
+  if (typeof text !== 'string') return null;
+  const first = text.split('\n').find((line) => line.trim());
+  return STOP_MARKER_RE.exec(first ?? '')?.[1] ?? null;
+}
+
+/**
  * Share of Hangul among the letters (Hangul plus Latin) of a text, 0 to 1.
  * Digits, punctuation, whitespace and other scripts are not counted, so a path
  * or a code block does not dilute the share and a number does not inflate it.
@@ -153,7 +179,7 @@ function ratchetImportMissing(home = homedir()) {
  * English-only prompt, an already-imported ratchet.md, or a session with
  * nothing read yet each drop their own section without blocking the others.
  */
-export async function buildAppendix(payload, { cfg = loadConfig(), home = homedir(), routeCaps = routeCapsFor(payload?.session_id) } = {}) {
+export async function buildAppendix(payload, { cfg = loadConfig(), home = homedir(), routeCaps = routeCapsFor(payload?.session_id), stopMarker = false } = {}) {
   const sections = [];
 
   // Read from `model` first — it is the more specific field when both are set
@@ -201,6 +227,8 @@ export async function buildAppendix(payload, { cfg = loadConfig(), home = homedi
         : `Cap for this delegation: ${calls} tool calls, ${out.toLocaleString('en-US')} output tokens.`;
     sections.push(['## Bounds and output shape', bounds, capLine].join('\n\n'));
   }
+
+  if (stopMarker) sections.push(STOP_MARKER_SECTION);
 
   // koreanStyleInjection() runs to ~8k characters. Appending it to every
   // delegation regardless of language would multiply that cost by the number
@@ -321,6 +349,7 @@ export async function decideForDelegation(payload, {
   cfg = loadConfig(), home = homedir(), routeCaps = routeCapsFor(payload?.session_id),
   countsDir = userDataDir(), queueDir = userDataDir(),
   subagentStartRegistered = defaultSubagentStartRegistered,
+  subagentStopRegistered = defaultSubagentStopRegistered,
 } = {}) {
   if (!delegateEnabled(cfg)) return null;
   if (payload?.tool_name !== 'Task' && payload?.tool_name !== 'Agent') return null;
@@ -340,7 +369,9 @@ export async function decideForDelegation(payload, {
   // a second marker would count one run twice in the effort ledger.
   const raise = !modelRaise && wantsEffortRaise(toolInput);
   const seen = modelRaise ? { ...payload, tool_input: { ...toolInput, model: RAISED_MODEL } } : payload;
-  const appendix = await buildAppendix(seen, { cfg, home, routeCaps });
+  // A marker is only worth asking for while the SubagentStop hook is there to read it.
+  const stopMarker = cfg?.delegateVerify !== false && await subagentStopRegistered();
+  const appendix = await buildAppendix(seen, { cfg, home, routeCaps, stopMarker });
   if (!appendix && !raise && !modelRaise) return null;
 
   // Auto mode denies a call whose input a hook changed, so the appendix goes
@@ -384,6 +415,16 @@ async function defaultSubagentStartRegistered() {
   try {
     const { subagentStartHookRegistered } = await import('./installer.js');
     return subagentStartHookRegistered();
+  } catch {
+    return false;
+  }
+}
+
+/** Whether the SubagentStop hook that reads the stop marker is in settings.json. */
+async function defaultSubagentStopRegistered() {
+  try {
+    const { subagentStopHookRegistered } = await import('./installer.js');
+    return subagentStopHookRegistered();
   } catch {
     return false;
   }
