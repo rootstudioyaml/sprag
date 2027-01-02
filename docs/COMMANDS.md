@@ -67,7 +67,8 @@ Run these in your shell (inside Claude Code, the `/claude-token-saver` Skill is 
 | `sprag upgrade` | Install the latest release with the package manager that installed this copy (`--print` shows the command only) |
 | `sprag install` | Register everything without asking: Skill, statusline, hooks, harness, presets, and Codex when present |
 | `sprag install --manual` | Same, confirming each optional step |
-| `sprag uninstall [--purge]` | Remove the hooks, statusline and skill it registered. Recorded savings are kept unless `--purge` is given |
+| `sprag uninstall [--purge]` | Remove the hooks, statusline and skill it registered, the harness block in the global `CLAUDE.md` and the rule files Sprag generates (`ratchet-model.md`, `ratchet-preset.md`, `ratchet-team.md`). A `ratchet.md` that holds rules is always kept. Recorded savings and the `settings.json.sprag-bak` backup are kept unless `--purge` is given. A harness block in a project's `CLAUDE.md` stays until you run `sprag harness uninit` there |
+| `sprag doctor [--json]` | Check the Claude Code install: version, PATH, settings, statusline, hooks, harness, delegation, session logs, update, team and (macOS) menu bar app. Read-only; exits 1 when something is broken. For Codex use `sprag doctor --agent codex` |
 
 The output language is decided once, at install time: a terminal install proposes the system locale and asks whether to use Korean, while an unattended install records what the locale says. Once recorded it is never asked again, not even on an upgrade. Change it later with `mode ko` / `mode en`, or pin it for a scripted install with `SPRAG_LANG=ko` / `SPRAG_LANG=en`. Statusline chips stay symbolic either way.
 

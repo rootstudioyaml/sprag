@@ -171,15 +171,15 @@ const KNOWN_SUBCOMMANDS = new Set([
   'last', 'brief', 'history', 'handoff', 'install', 'uninstall', 'mode', 'korean', 'cohesion',
   'doc2md', 'delegate', 'proof', 'harness', 'route-scan', 'compact-window', 'update-check', 'upgrade',
   'seed', 'litellm-budget', 'oauth-budget', 'profile-map', 'feedback', 'saved', 'cowork', 'team', 'presets', 'routing', 'secrets',
-  'panel', 'bar',
+  'panel', 'bar', 'doctor',
 ]);
 
 // Flags each entry path reads, collected from the hasFlag/getArg/numArg calls in
 // this file, src/statusline-mode.js, src/hook.cjs and the install/uninstall
 // commands. `value` flags take an argument (`--days 3` or `--days=3`); `bool`
 // flags do not. --agent is not listed: selectAgent() removes it before `args`
-// exists. Only the default path (report, statusline, hook management) and
-// install/uninstall are checked; every other subcommand parses its own arguments.
+// exists. Only the default path (report, statusline, hook management) and the
+// subcommands listed here are checked; the others parse their own arguments.
 // Keep these in step with the code that reads the flag: a flag read but not
 // listed is rejected, and a flag listed but never read is silently ignored again.
 const FLAG_SPECS = {
@@ -200,6 +200,8 @@ const FLAG_SPECS = {
     bool: ['--once', '--no-color', '--icon', '--verbose', '--single-line', '--help', '-h'],
   },
   bar: { value: [], bool: ['--json', '--swiftbar', '--plugin', '--settings', '--rules', '--detail', '--then-launch', '--help', '-h'] },
+  // The Codex doctor is routed away before any spec applies.
+  doctor: { value: [], bool: ['--json', '--help', '-h'] },
 };
 
 /** Which spec applies to this invocation, or null for a subcommand that parses its own arguments. */
@@ -264,6 +266,7 @@ Usage:
   sprag install            set up everything (presets, and Codex when present) without asking
   sprag install --manual   confirm each optional step
   sprag uninstall          remove everything install added
+  sprag doctor             check the install: hooks, statusline, rules, session logs
   sprag harness check      score the harness setup in CLAUDE.md
   sprag harness analyze    run the harness transcript analysis manually
   sprag last               most recent warning + how to handle it
@@ -359,6 +362,12 @@ async function main() {
   // command (T3 Code and other Agent SDK hosts). The Codex panel is handled above.
   if (args[0] === 'panel') {
     return (await import('../src/commands/panel.js')).run({ getArg, hasFlag });
+  }
+
+  // Subcommand: doctor — read-only check of the Claude Code install. The Codex
+  // doctor is routed away above.
+  if (args[0] === 'doctor') {
+    return (await import('../src/commands/doctor.js')).run({ hasFlag });
   }
 
   // Subcommand: bar — one-shot snapshot of what each running Claude Code and
@@ -855,6 +864,16 @@ async function main() {
     console.log('  - You\'re using the Claude API directly (SDK/curl) without Claude Code');
     console.log('    → This tool requires Claude Code. API-only usage does not generate session logs.');
     console.log('  - Try increasing the period: --days 90');
+    // Someone who has only just installed lands here, so say what to do next.
+    // A check that fails must not take the report's own message with it.
+    try {
+      const { installRegistration } = await import('../src/commands/doctor.js');
+      console.log('');
+      console.log(installRegistration().registered
+        ? 'The install looks fine (`sprag doctor`). Use Claude Code once and run this again.'
+        : 'sprag is not set up in Claude Code yet. Run `sprag install`, then `sprag doctor` to check it.');
+      console.log('Codex sessions: sprag --agent codex');
+    } catch (e) { debug('report:install-state', e); }
     process.exit(1);
   }
 
