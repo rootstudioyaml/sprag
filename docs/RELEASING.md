@@ -84,7 +84,13 @@ node scripts/release-notes.mjs X.Y.Z --publish
 # ── 6. Confirm what users will be shown. ──────────────────────────────
 node -e "import('./src/update-check.js').then(async m => \
   console.log((await m.fetchHighlights('X.Y.Z')).join('\n')))"
+
+# ── 7. Attach the SBOM to the release. ─────────────────────────────────
+npm run sbom                            # writes sbom.cdx.json (gitignored)
+gh release upload vX.Y.Z sbom.cdx.json
 ```
+
+`npm run deploy` does not do step 7. Run it by hand after every deploy.
 
 Step 5 updates an existing release rather than adding a second one, so a
 correction to the notes is just another run of it.

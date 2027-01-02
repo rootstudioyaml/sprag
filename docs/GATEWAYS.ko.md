@@ -63,7 +63,7 @@ LiteLLM 게이트웨이 환경에서는 `sprag profile-map --refresh` 가 게이
 
 Claude Code는 모든 API 응답을 `~/.claude/projects/<dir>/<session>.jsonl`에 기록합니다. 이 도구는 `cache_read_input_tokens`, `cache_creation.ephemeral_5m/1h_input_tokens` 등을 `requestId` 기준으로 중복 제거 후 집계합니다.
 
-Node.js ≥ 20 · macOS / Linux / Windows / WSL · **의존성 0**.
+Node.js ≥ 20 · macOS / Linux / Windows / WSL · **실행 의존성 1개**(`smol-toml`).
 
 <details>
 <summary>알려진 환경 이슈 · 마이그레이션</summary>

@@ -6,7 +6,7 @@ issue first so we can agree on the shape before you spend time on it.
 
 ## Set up
 
-Sprag needs Node.js 18 or newer.
+Sprag needs Node.js 20 or newer.
 
 ```bash
 git clone https://github.com/rootstudioyaml/sprag.git

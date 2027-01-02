@@ -23,6 +23,7 @@
     "presets:pull": "node scripts/presets-pull.mjs",
     "publish:legacy": "node scripts/publish-legacy.mjs",
     "release:notes": "node scripts/release-notes.mjs",
+    "sbom": "node scripts/sbom.mjs",
     "site:docs": "node scripts/build-site-docs.mjs",
     "site:serve": "node scripts/serve-site.mjs",
     "test": "node scripts/test.mjs",

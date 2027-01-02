@@ -75,7 +75,7 @@ sprag doc2md install-converter   # 설치를 미리 끝내 두고 싶을 때만
 
 ### 피그마 `.fig`도 변환합니다
 
-기획서가 PPT에서 피그마로 옮겨 가는 추세라서, `.fig` 파일도 같은 훅이 잡습니다. `.fig`는 zip 컨테이너지만 안에 든 `canvas.fig`가 피그마의 비공개 바이너리(kiwi 포맷)라서 markitdown이 열지 못합니다. 그래서 이 형식만 Node 파서([openfig-core](https://github.com/OpenFig-org/openfig-core), MIT)로 변환합니다. `doc2md install-converter`가 markitdown과 함께 도구 상태 디렉터리에 설치하며, 패키지 자체는 여전히 무의존성입니다.
+기획서가 PPT에서 피그마로 옮겨 가는 추세라서, `.fig` 파일도 같은 훅이 잡습니다. `.fig`는 zip 컨테이너지만 안에 든 `canvas.fig`가 피그마의 비공개 바이너리(kiwi 포맷)라서 markitdown이 열지 못합니다. 그래서 이 형식만 Node 파서([openfig-core](https://github.com/OpenFig-org/openfig-core), MIT)로 변환합니다. `doc2md install-converter`가 markitdown과 함께 도구 상태 디렉터리에 설치하며, 패키지 자체는 둘 중 어느 것에도 의존하지 않습니다.
 
 변환 결과는 아웃라인입니다. 페이지와 프레임 계층은 헤딩으로, 텍스트 노드는 본문으로 옮기고, 도형·벡터 같은 시각 요소는 나열하지 않고 개수만 남깁니다. 기획서에서 내용은 글이고, `Rectangle 173`이 이백 줄 나오면 글이 묻히기 때문입니다. 텍스트가 하나도 없는 파일(순수 그래픽)은 빈 문서로 꾸미지 않고 변환 불가로 알립니다.
 

@@ -95,7 +95,7 @@ Source: [Anthropic pricing docs](https://platform.claude.com/docs/en/about-claud
 
 Claude Code logs every API call to `~/.claude/projects/<dir>/<session>.jsonl`. This tool dedupes streaming chunks by `requestId` and aggregates `cache_read_input_tokens` / `cache_creation.ephemeral_5m/1h_input_tokens` by day and session.
 
-Node.js ≥ 20 · macOS / Linux / Windows / WSL · **zero dependencies**.
+Node.js ≥ 20 · macOS / Linux / Windows / WSL · **one runtime dependency** (`smol-toml`).
 
 <details>
 <summary>Known quirks · Migration · Background</summary>

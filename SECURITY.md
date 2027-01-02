@@ -2,10 +2,10 @@
 
 ## Supported versions
 
-Only the latest minor release of `sprag-cli` receives security fixes. At the
-time of writing that is the 3.67 line. If you are on an older minor, upgrade
-first with `npm i -g sprag-cli@latest` and check whether the problem is still
-there.
+Only the latest minor release of `sprag-cli` receives security fixes.
+`npm view sprag-cli version` prints the latest version. If you are on an older
+minor, upgrade first with `npm i -g sprag-cli@latest` and check whether the
+problem is still there.
 
 The old package name `claude-token-saver` stopped receiving updates at 3.55.0
 and is not supported.
@@ -39,8 +39,10 @@ be made to do. We treat these as vulnerabilities:
   settings, hooks or rules it did not create. `sprag uninstall` is expected to
   restore what the install changed.
 - Leaking session content, credentials or environment values to a third party.
-  Analysis is local; the only network calls are the npm and GitHub release
-  lookups for upgrades and, if you configure it, your own LiteLLM endpoint.
+  Analysis is local. The
+  [Network access table](./docs/INSTALL.md#network-access) lists every place
+  Sprag talks to over the network. Usage records do not leave your machine
+  unless you join a team.
 - A way to make a hook silently weaken or bypass your existing Claude Code
   permission settings.
 
@@ -48,3 +50,14 @@ These are not vulnerabilities: problems that need an attacker who can already
 write to your home directory, behaviour you enabled on purpose (for example a
 custom hook you added next to Sprag's), and bugs in Claude Code, Codex or npm
 themselves. Report those to their own projects.
+
+## Supply chain
+
+- `sprag-cli` has one runtime dependency, `smol-toml` (see `package.json`).
+- From v3.147.0, each GitHub release carries a CycloneDX SBOM
+  (`sbom.cdx.json`). In a clone of the repository, `npm run sbom` builds one
+  from `package-lock.json`.
+- A global install with npm runs `sprag install` from `postinstall`. To skip
+  it, set `SPRAG_POSTINSTALL=0` or pass `--ignore-scripts`, then run
+  `sprag install` yourself when you want the hooks and the statusline. The
+  setup step does not run in CI unless `SPRAG_POSTINSTALL=1` forces it.
