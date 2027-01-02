@@ -107,7 +107,6 @@
 
   /* ---------- per frame ---------- */
   var intro = document.querySelector('.intro');
-  var items = intro ? Array.prototype.slice.call(intro.querySelectorAll('.hero-log li')) : [];
   var count = intro && intro.querySelector('.intro-count b');
   var mark = intro && intro.querySelector('.intro-mark');
   var cmp = document.querySelector('.hero .compare');
@@ -141,7 +140,6 @@
         if (s !== step) {
           if (step >= 0 && s > step) target += 40 * (s - step);   /* each step is one click of the clutch */
           step = s;
-          items.forEach(function (li, k) { li.classList.toggle('on', k < s); });
           if (count) count.textContent = ('0' + s).slice(-2);
         }
         intro.style.setProperty('--lp', clamp(p / 0.79, 0, 1).toFixed(3));
