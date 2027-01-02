@@ -207,7 +207,10 @@ test('the PATH search skips npm\'s temporary bin folders and honours PATHEXT', (
     fakeCommand(npx);
     assert.equal(findOnPath('sprag', { env: { [PATH_KEY]: npx } }), null);
     const real = fakeCommand(join(home.dir, 'global'));
-    assert.equal(findOnPath('sprag', { env: { [PATH_KEY]: [npx, dirname(real)].join(delimiter) } }), real);
+    // Windows file names ignore case, and the extension comes back spelled the
+    // way PATHEXT spells it: sprag.CMD for the sprag.cmd on disk.
+    const fold = (file) => (process.platform === 'win32' ? String(file).toLowerCase() : file);
+    assert.equal(fold(findOnPath('sprag', { env: { [PATH_KEY]: [npx, dirname(real)].join(delimiter) } })), fold(real));
 
     const win = join(home.dir, 'win');
     mkdirSync(win);
