@@ -57,9 +57,6 @@
 <link rel="preconnect" href="https://fonts.googleapis.com" />
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
 <link rel="preconnect" href="https://cdn.jsdelivr.net" crossorigin />
-<!-- assets/tokens.css @imports these two: preloading them fetches them alongside it instead of after it. Keep the URLs identical to the @import lines. -->
-<link rel="preload" as="style" href="https://fonts.googleapis.com/css2?family=Geist:wght@300..700&family=Geist+Mono:wght@400;500&family=JetBrains+Mono:wght@400;500;700&display=swap" />
-<link rel="preload" as="style" href="https://cdn.jsdelivr.net/gh/orioncactus/pretendard@v1.3.9/dist/web/variable/pretendardvariable-dynamic-subset.min.css" />
 <style>
   :root{
     --mono:"JetBrains Mono",ui-monospace,SFMono-Regular,Menlo,monospace;
@@ -990,6 +987,10 @@
   .agent-switch button[aria-selected=true]{background:none;color:var(--ink)}
 </style>
 <link rel="stylesheet" href="/assets/tokens.css" />
+<link rel="preload" as="style" href="https://fonts.googleapis.com/css2?family=Geist:wght@300..700&family=Geist+Mono:wght@400;500&family=JetBrains+Mono:wght@400;500;700&display=swap" />
+<link rel="preload" as="style" href="https://cdn.jsdelivr.net/gh/orioncactus/pretendard@v1.3.9/dist/web/variable/pretendardvariable-dynamic-subset.min.css" />
+<link rel="stylesheet" href="/assets/fonts.css" media="print" onload="this.media='all'" onerror="this.media='all'" />
+<noscript><link rel="stylesheet" href="/assets/fonts.css" /></noscript>
 <script type="application/ld+json">
 {
   "@context": "https://schema.org",

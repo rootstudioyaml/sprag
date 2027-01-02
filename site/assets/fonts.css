@@ -1,0 +1,7 @@
+/* The two font stylesheets, imported together so that they apply at the same moment. Linked one by one,
+ * whichever arrived first applied first, and with Pretendard ahead of Geist the Latin text was drawn in
+ * Pretendard: extra font files to download and a second change of face when Geist came.
+ * Every page links this file without blocking the first paint. scripts/lib/site-fonts.mjs defines those
+ * lines and test/site-fonts.test.js checks every page for them. */
+@import url("https://fonts.googleapis.com/css2?family=Geist:wght@300..700&family=Geist+Mono:wght@400;500&family=JetBrains+Mono:wght@400;500;700&display=swap");
+@import url("https://cdn.jsdelivr.net/gh/orioncactus/pretendard@v1.3.9/dist/web/variable/pretendardvariable-dynamic-subset.min.css");

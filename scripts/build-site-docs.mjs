@@ -7,6 +7,7 @@ import path from 'node:path';
 import { execSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { renderMarkdown, toPlainText } from './lib/markdown.mjs';
+import { TOKENS_LINK, fontBlock } from './lib/site-fonts.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(__dirname, '..');
@@ -353,12 +354,14 @@ const FAVICON_LINKS = `<link rel="icon" href="/assets/logo/favicon.svg" type="im
 <link rel="icon" href="/assets/logo/favicon-16.png" sizes="16x16" type="image/png" />
 <link rel="apple-touch-icon" href="/assets/logo/apple-touch-icon.png" />`;
 
-// Fonts come from tokens.css (@import), so the page only preconnects. The inline snippet applies the
-// saved light/dark choice before first paint, same key as assets/theme-toggle.js.
+// The font stylesheets load without blocking, on the lines after tokens.css (lib/site-fonts.mjs), and
+// the page preconnects to Google Fonts. The inline snippet applies the saved light/dark choice before
+// first paint, same key as assets/theme-toggle.js.
 const FONT_LINKS = `<link rel="preconnect" href="https://fonts.googleapis.com" />
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
 <script>try{var t=localStorage.getItem('sprag-theme');if(t==='light'||t==='dark')document.documentElement.dataset.theme=t}catch(e){}</script>
-<link rel="stylesheet" href="/assets/tokens.css" />
+${TOKENS_LINK}
+${fontBlock()}
 <link rel="stylesheet" href="/assets/site-header.css?v=4" />`;
 
 const BRAND_SVG = `<svg viewBox="0 0 64 64" aria-hidden="true">

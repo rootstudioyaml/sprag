@@ -1,5 +1,7 @@
-@import url("https://fonts.googleapis.com/css2?family=Geist:wght@300..700&family=Geist+Mono:wght@400;500&family=JetBrains+Mono:wght@400;500;700&display=swap");
-@import url("https://cdn.jsdelivr.net/gh/orioncactus/pretendard@v1.3.9/dist/web/variable/pretendardvariable-dynamic-subset.min.css");
+/* Fonts are not imported here: they come from assets/fonts.css, which each page links in its head, right
+ * after the link to this file, without blocking. An import rule here held the first paint of every page
+ * until two files from other origins had arrived. scripts/lib/site-fonts.mjs defines those head lines and
+ * test/site-fonts.test.js checks every page for them. */
 /* Design system shared by every page: ink on a clean white ground, one Very Peri accent. The structure follows
  * heronaiapp.com without its paper: no texture, no noise and no grey or beige grounds (owner, 2026-11-12).
  * Only --dark, --light and --accent are chosen; every other color is mixed from them.
