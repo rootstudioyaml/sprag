@@ -89,3 +89,23 @@ test('every generated doc page loads the fonts with the block', () => {
     rmSync(outDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   }
 });
+
+// These pages draw signs and name plates onto a canvas with a font that their old Google Fonts link brings
+// (Noto Sans KR). A canvas is painted once with whatever has arrived, so deferring that link could leave
+// the fallback font on the scene. Their link stays as it is.
+const SCENE_PAGES = ['site/town/index.html', 'site/ops/index.html', 'site/team/index.html'];
+
+test('no page outside the canvas scene pages waits for another host before its first paint', () => {
+  const pages = htmlFiles(SITE, join(SITE, 'docs'))
+    .map((path) => ({ name: relative(ROOT, path).replaceAll('\\', '/'), html: read(path) }))
+    .filter((page) => !SCENE_PAGES.includes(page.name));
+  for (const { name, html } of pages) {
+    const links = html.replace(/<!--[\s\S]*?-->|<noscript>[\s\S]*?<\/noscript>/g, '').match(/<link\b[^>]*>/g) ?? [];
+    for (const link of links) {
+      if (!/\brel="stylesheet"/.test(link) || !/fonts\.googleapis\.com|cdn\.jsdelivr\.net/.test(link)) continue;
+      assert.match(link, /\bmedia="print"/, `${name}: ${link}`);
+      assert.match(link, /\bonload="this\.media='all'"/, `${name}: ${link}`);
+      assert.match(link, /\bonerror="this\.media='all'"/, `${name}: ${link}`);
+    }
+  }
+});
