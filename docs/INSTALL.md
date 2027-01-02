@@ -42,7 +42,7 @@ rules you add later require an explicit scope. See [Codex workflows and limits](
 npm i -g sprag-cli
 ```
 
-The statusline appears at the bottom of Claude Code right away. If auto-registration was skipped (`--ignore-scripts`, sudo, sandboxed installs), run `sprag install`.
+The statusline appears at the bottom of Claude Code right away. If auto-registration was skipped (`--ignore-scripts`, an npm setting that blocks install scripts, sudo, sandboxed installs), run `sprag install`. Check the result with `sprag doctor`.
 
 One install sets up everything: **statusline, Skill, SessionStart hook, the 🅷 Harness (5 principles), the bundled rule presets, and a first route-scan.** Nothing is asked by default; `sprag install --manual` shows what the harness, the presets and the Korean writing guidance add and asks before enabling each. The harness is **appended** to `~/.claude/CLAUDE.md` as a marked block (your existing content is backed up and preserved) and is left alone if one is already there.
 
@@ -80,11 +80,12 @@ Everything that costs nothing until it is needed is on after a plain install. Th
 | SessionStart hook (route-scan refresh) | on | same |
 | UserPromptSubmit hook (brief injection) | on | same |
 | First route-scan (last 14 days of logs) | runs once during the install | n/a |
-| 🅷 Harness 5 principles (`~/.claude/CLAUDE.md`) | on (shown and confirmed once at a terminal) | `harness uninit --global`, `SPRAG_NO_HARNESS=1` |
+| 🅷 Harness 5 principles (`~/.claude/CLAUDE.md`) | on (shown and confirmed once at a terminal) | `harness uninit --global`, `sprag uninstall`, `SPRAG_NO_HARNESS=1` |
 | doc2md hooks (Read, Edit/Write, prompt) | on | `doc2md off`, `SPRAG_NO_DOC2MD=1` |
 | doc2md converter (markitdown venv) | offered at a terminal; an unattended install prints the command | install later with `doc2md install-converter` |
 | Korean writing guidance | on when the locale is Korean (asked at a terminal) | `korean off`, `SPRAG_NO_KOREAN=1` |
 | compact-window warning chip | on | `compact-window off` |
+| Sprag Bar, the menu bar app (macOS with the Xcode command line tools) | on; built and started at the next Claude Code session | `sprag bar off` |
 | Update-available chip | on | `SPRAG_NO_UPDATE_CHECK=1` |
 | ⭐ Star note (once, for a day, after $10 saved by routing and doc2md) | on | `SPRAG_NO_NOTE=1` |
 | **Pinning compact-window** (`autoCompactWindow` 500k) | **off — run it yourself** | `compact-window set --global` or `--project`, plus `--all-models` or `--model <id>` |

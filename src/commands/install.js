@@ -191,13 +191,13 @@ export async function run({ hasFlag }) {
         // Show the five principle headings before writing them. The block goes
         // into the file the model reads at the start of every session, so the
         // user should see its contents before agreeing, not after.
-        const { HARNESS_SECTIONS } = await import('../harness-templates.js');
+        const { HARNESS_SECTIONS, harnessHeading } = await import('../harness-templates.js');
         console.log('');
         console.log(lang === 'ko'
           ? '  harness: 다음 5원칙을 ~/.claude/CLAUDE.md 에 추가합니다 (모든 프로젝트에 적용).'
           : '  harness: the following 5 principles would be added to ~/.claude/CLAUDE.md (all projects).');
         for (const s of HARNESS_SECTIONS) {
-          console.log(`           ${s.heading.replace(/^###\s*/, '')}`);
+          console.log(`           ${harnessHeading(s, lang).replace(/^###\s*/, '')}`);
         }
         console.log(lang === 'ko'
           ? '           기존 내용은 지우지 않고 뒤에 덧붙이며, 원본은 .bak 으로 백업됩니다.'
@@ -310,6 +310,15 @@ export async function run({ hasFlag }) {
         // inheriting a default the user never saw.
         if (interactive || enable) ks.setKoreanStyleEnabled(enable);
         if (enable) {
+          // The setting alone turns on the session-start injection only. The
+          // write-time check and the reply-language check are hooks, and a first
+          // install has to register them as well: until this, only the branch
+          // above did, so they were missing until the next install.
+          try {
+            const { installKoreanLintHook, installReplyLanguageHook } = await import('../installer.js');
+            installKoreanLintHook();
+            installReplyLanguageHook();
+          } catch (e) { debug('install:korean-hooks', e); }
           console.log(lang === 'ko'
             ? '  korean: 켰습니다 — 모든 프로젝트의 세션 시작 시 주입됩니다. 끄려면 `sprag korean off`.'
             : '  korean: enabled — injected at session start in every project. Turn off with `sprag korean off`.');
@@ -488,6 +497,22 @@ export async function run({ hasFlag }) {
       }
     } catch (e) {
       debug('install:seed-offer', e); // optional feature; never fail install
+    }
+
+    // The menu bar app. The install does not build it: the SessionStart hook
+    // does (src/commands/route-scan.js startBarApp), so without this line an app
+    // the user never heard of appears at their next session. ensureBar() gives
+    // up without the command line tools and under SPRAG_NO_BAR=1.
+    try {
+      const { barEnabled } = await import('../bar-app.js');
+      if (process.platform === 'darwin' && barEnabled() && envVar('NO_BAR') !== '1') {
+        console.log('');
+        console.log(lang === 'ko'
+          ? '  bar: macOS에서는 다음 Claude Code 세션에서 메뉴 막대 앱(Sprag Bar)을 빌드해 띄웁니다. Xcode 명령줄 도구가 있어야 빌드됩니다. 끄려면 `sprag bar off` 를 실행하십시오.'
+          : '  bar: on macOS a menu bar app (Sprag Bar) is built and started at your next Claude Code session, if the Xcode command line tools are installed. Turn it off with `sprag bar off`.');
+      }
+    } catch (e) {
+      debug('install:bar-notice', e);
     }
 
     // Codex, when it is installed on this machine. Without this a Codex user

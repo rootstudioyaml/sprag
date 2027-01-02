@@ -400,3 +400,31 @@ test('every package manager upgradeCommand names can also invoke a hook', () => 
       `isOurCommand must know how ${mgr} invokes a binary — upgradeCommand tells users to install with it`);
   }
 });
+
+/**
+ * A first install that turns the Korean guidance on has to register its two
+ * hooks too. It used to set the flag only, so the write-time check and the
+ * reply-language check were missing until the next install ran.
+ */
+test('a first install that enables Korean guidance registers its hooks', (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'cts-install-ko-'));
+  const home = join(dir, 'home');
+  mkdirSync(home, { recursive: true });
+  try {
+    const out = execFileSync(process.execPath, [CLI, 'install'], {
+      env: childEnv({ HOME: home, XDG_CONFIG_HOME: join(dir, 'cfg'), NO_COLOR: '1', SPRAG_LANG: 'en',
+        LANG: 'ko_KR.UTF-8', LC_ALL: 'ko_KR.UTF-8', LC_MESSAGES: 'ko_KR.UTF-8' }),
+      encoding: 'utf8',
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    // Where the locale comes from the operating system and not from these
+    // variables (Windows), the guidance stays off and there is nothing to check.
+    if (!/korean: enabled/.test(out)) { t.skip('this machine did not detect a Korean locale'); return; }
+    const settings = JSON.parse(readFileSync(join(home, '.claude', 'settings.json'), 'utf8'));
+    const commands = JSON.stringify(settings.hooks);
+    assert.match(commands, /korean --hook(?![\w-])/, 'the write-time check is registered');
+    assert.match(commands, /korean --reply-hook/, 'the reply-language check is registered');
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

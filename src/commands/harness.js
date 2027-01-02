@@ -29,7 +29,7 @@ export async function run({ args, hasFlag }) {
     };
     const { harnessInit, harnessUninit, harnessStatus, harnessPromote, harnessPull, harnessListRules, harnessRmRule, harnessPrune, ratchetSizeStatus, RATCHET_TOKEN_BUDGET, contextWeightStatus, CLAUDE_MD_TOKEN_BUDGET, findProjectRoot } =
       await import('../harness.js');
-    const { HARNESS_SECTIONS } = await import('../harness-templates.js');
+    const { HARNESS_SECTIONS, harnessHeading } = await import('../harness-templates.js');
     const { loadConfig, saveConfig, userLanguage } = await import('../config.js');
     const lang = userLanguage();
 
@@ -47,7 +47,7 @@ export async function run({ args, hasFlag }) {
         console.log('Missing sections:');
         for (const id of s.missing) {
           const sec = HARNESS_SECTIONS.find((x) => x.id === id);
-          console.log(`  - ${id}: ${sec ? sec.heading.replace(/^#+\s*/, '') : ''}`);
+          console.log(`  - ${id}: ${sec ? harnessHeading(sec, lang).replace(/^#+\s*/, '') : ''}`);
         }
         console.log('\nRun: sprag harness init        (this project)');
         console.log('  or: sprag harness init --global  (all projects, ~/.claude/CLAUDE.md)');

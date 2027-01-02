@@ -7,8 +7,8 @@
  * harnessStatus() per render — keep it cheap (read + regex, no parsing).
  */
 
-import { readFileSync, writeFileSync, existsSync, mkdirSync, statSync } from 'node:fs';
-import { join, resolve, dirname } from 'node:path';
+import { readFileSync, writeFileSync, existsSync, mkdirSync, statSync, lstatSync, rmSync } from 'node:fs';
+import { join, resolve, dirname, basename } from 'node:path';
 import { homedir } from 'node:os';
 import { createRequire } from 'node:module';
 import {
@@ -16,6 +16,7 @@ import {
   HARNESS_BLOCK_BEGIN,
   HARNESS_BLOCK_END,
   harnessClaudeMdBlock,
+  harnessHeadings,
   harnessRatchetMdInitial,
   appendRatchetRule,
   RATCHET_IMPORT_RE,
@@ -31,6 +32,7 @@ import { routingEnabled, routingOffRatchetText } from './routing-switch.js';
 import { codexUserDir } from './agent.js';
 import { ratchetPresetEntries } from './presets-source.js';
 import { claudeConfigDir } from './paths.js';
+import { TEAM_RATCHET_MARKER, teamRatchetPath } from './team-ratchet.js';
 
 const require = createRequire(import.meta.url);
 function readHarnessState() {
@@ -91,7 +93,7 @@ function resolveRatchetPath(scope, root, agent = 'claude') {
 }
 
 function initialRatchet(agent) {
-  return agent === 'codex' ? '# Codex Ratchet Rules\n\n## Rules\n\n' : harnessRatchetMdInitial();
+  return agent === 'codex' ? '# Codex Ratchet Rules\n\n## Rules\n\n' : harnessRatchetMdInitial({ lang: userLanguage() });
 }
 
 // Global harness lives in the Claude config dir's CLAUDE.md (~/.claude, or
@@ -144,7 +146,8 @@ function statusForFile(filePath) {
   const present = [];
   const missing = [];
   for (const s of HARNESS_SECTIONS) {
-    if (content.includes(s.heading)) present.push(s.id);
+    // Either language counts: the block keeps the one it was installed in.
+    if (harnessHeadings(s).some((h) => content.includes(h))) present.push(s.id);
     else missing.push(s.id);
   }
   // Custom state — user has the harness block but at least one header was
@@ -224,7 +227,7 @@ export function harnessInit({ root = findProjectRoot(), force = false, scope = '
   const result = { wrote: [], backedUp: [], skipped: [], root, scope };
 
   // CLAUDE.md
-  const block = harnessClaudeMdBlock(scope);
+  const block = harnessClaudeMdBlock(scope, { lang: userLanguage() });
   if (existsSync(cmPath)) {
     const existing = readFileSync(cmPath, 'utf8');
     const hasBegin = existing.includes(HARNESS_BLOCK_BEGIN);
@@ -281,7 +284,7 @@ export function harnessInit({ root = findProjectRoot(), force = false, scope = '
   // ratchet.md (only if missing — don't clobber user-grown rules)
   if (!existsSync(rmPath)) {
     mkdirSync(dirname(rmPath), { recursive: true });
-    writeFileSync(rmPath, harnessRatchetMdInitial());
+    writeFileSync(rmPath, harnessRatchetMdInitial({ lang: userLanguage() }));
     result.wrote.push(rmPath);
   } else {
     result.skipped.push(rmPath + ' (already exists)');
@@ -317,6 +320,32 @@ export function harnessInit({ root = findProjectRoot(), force = false, scope = '
 }
 
 /**
+ * Cut every complete harness block out of a CLAUDE.md, with the separator
+ * harnessInit put in front of it, and leave the rest byte for byte as it was.
+ *
+ * All of them, not the first: `init --force` used to append another block on
+ * each run, and one left behind keeps its rules loading. A match never spans a
+ * second begin marker, because the text between an unterminated begin and the
+ * next block belongs to the user.
+ */
+function stripHarnessBlocks(text) {
+  const begin = escapeRe(HARNESS_BLOCK_BEGIN);
+  const re = new RegExp(`${begin}(?:(?!${begin})[\\s\\S])*?${escapeRe(HARNESS_BLOCK_END)}(?:\\r?\\n)?`, 'g');
+  const blocks = [...text.matchAll(re)];
+  let next = text;
+  // Last block first, so the earlier offsets stay valid.
+  for (const m of blocks.reverse()) {
+    let before = next.slice(0, m.index);
+    const after = next.slice(m.index + m[0].length);
+    // Only at the end of the file is the blank line surely ours. With text
+    // below the block it also separates the user's own two paragraphs.
+    if (after === '' && /(?:^|\n)\n$/.test(before)) before = before.slice(0, -1);
+    next = before + after;
+  }
+  return { text: next, removed: blocks.length, broken: next.includes(HARNESS_BLOCK_BEGIN) };
+}
+
+/**
  * harness uninit — remove the harness block from CLAUDE.md (preserves the
  * user's other content). A safety backup is written first. ratchet.md is
  * left intact (user-grown rules) unless `purgeRatchet` is true.
@@ -330,28 +359,21 @@ export function harnessUninit({ root = findProjectRoot(), purgeRatchet = false, 
 
   if (existsSync(cmPath)) {
     const existing = readFileSync(cmPath, 'utf8');
-    const beginIdx = existing.indexOf(HARNESS_BLOCK_BEGIN);
-    const uninitRe = new RegExp(
-      `\\n*${escapeRe(HARNESS_BLOCK_BEGIN)}[\\s\\S]*?${escapeRe(HARNESS_BLOCK_END)}\\n?`,
-      'm',
-    );
-    if (beginIdx !== -1 && !uninitRe.test(existing)) {
+    const stripped = stripHarnessBlocks(existing);
+    if (stripped.broken) {
       // Begin marker without an end marker: nothing to cut safely, and writing
       // the file back unchanged would still report a removal.
       result.skipped.push(`${cmPath} (harness block has a begin marker but no end marker — fix it manually)`);
-    } else if (beginIdx !== -1) {
+      result.brokenBlock = true;
+    }
+    if (stripped.removed) {
       const stamp = new Date().toISOString().replace(/[:.]/g, '').slice(0, 15);
       const bak = `${cmPath}.bak-${stamp}`;
       writePrivateFile(bak, existing);
-      const re = new RegExp(
-        `\\n*${escapeRe(HARNESS_BLOCK_BEGIN)}[\\s\\S]*?${escapeRe(HARNESS_BLOCK_END)}\\n?`,
-        'm',
-      );
-      const next = existing.replace(re, '').replace(/\n{3,}$/, '\n\n');
-      writeFileSync(cmPath, next);
+      writeFileSync(cmPath, stripped.text);
       result.backedUp.push(bak);
       result.removed.push(cmPath + ' (harness block removed)');
-    } else {
+    } else if (!stripped.broken) {
       result.skipped.push(cmPath + ' (no harness block found)');
     }
   } else {
@@ -364,11 +386,112 @@ export function harnessUninit({ root = findProjectRoot(), purgeRatchet = false, 
     writePrivateFile(bak, readFileSync(rmPath, 'utf8'));
     result.backedUp.push(bak);
     // Replace with empty initial template rather than delete (preserves dir).
-    writeFileSync(rmPath, harnessRatchetMdInitial());
+    writeFileSync(rmPath, harnessRatchetMdInitial({ lang: userLanguage() }));
     result.removed.push(rmPath + ' (reset to initial)');
   } else if (existsSync(rmPath)) {
     result.skipped.push(rmPath + ' (kept; pass --purge-ratchet to reset)');
   }
+
+  return result;
+}
+
+function isSymlink(path) {
+  try { return lstatSync(path).isSymbolicLink(); } catch { return false; }
+}
+
+/**
+ * Whether ratchet.md still holds only what sprag put there: nothing under
+ * `## Rules`, and no bullet anywhere. Anything else, a numbered list or a file
+ * without that heading included, is the user's writing.
+ */
+function ratchetHasNoRules(text, ruleCount) {
+  if (ruleCount > 0) return false;
+  const m = text.match(/^## Rules[ \t]*\r?$/m);
+  return m ? text.slice(m.index + m[0].length).trim() === '' : text.trim() === '';
+}
+
+/**
+ * `sprag uninstall`: take the global harness back out. The block in the global
+ * CLAUDE.md imports the ratchet files, and those rules name agents the
+ * uninstall has just deleted, so leaving either behind keeps sending sessions
+ * after agents that no longer exist.
+ *
+ * Deletes the block, the rule files sprag generates whole, and a ratchet.md
+ * with no rules in it. Rules the user wrote are never deleted: `purge` is
+ * accepted so the command can pass its flag through, and changes nothing here.
+ *
+ * The strings are ready to print in `lang`. Pass it when the caller has removed
+ * the config the language is read from. `blockRemoved` says whether a block was
+ * cut out of CLAUDE.md.
+ */
+export function harnessUninstallGlobal({ purge = false, lang = userLanguage() } = {}) { // eslint-disable-line no-unused-vars
+  const ko = lang === 'ko';
+  const result = { removed: [], kept: [], backedUp: [], blockRemoved: false };
+  const failed = (path, e) => result.kept.push(`${path} (${e?.message || e})`);
+
+  const cmPath = globalClaudeMdPath();
+  try {
+    const r = harnessUninit({ scope: 'global' });
+    result.backedUp.push(...r.backedUp);
+    if (r.removed.length) {
+      result.blockRemoved = true;
+      // Nothing but whitespace left means the install created the file. A
+      // symlink is the user's own arrangement and stays.
+      const gone = !isSymlink(cmPath) && readFileSync(cmPath, 'utf8').trim() === '';
+      if (gone) rmSync(cmPath, { force: true });
+      const note = !gone ? '' : ko ? ', 다른 내용이 없어 파일도 지웠습니다' : ', file deleted because nothing else was in it';
+      result.removed.push(`${ko ? '하네스 블록' : 'harness block'} (${cmPath}${note})`);
+    }
+    if (r.brokenBlock) {
+      result.kept.push(ko
+        ? `${cmPath} (하네스 블록의 시작 표지만 있고 끝 표지가 없어 지우지 않았습니다. 직접 지우십시오)`
+        : `${cmPath} (harness block has a begin marker but no end marker, so remove it by hand)`);
+    }
+  } catch (e) { failed(cmPath, e); }
+
+  // The ratchet files live in ~/.claude even under CLAUDE_CONFIG_DIR, because
+  // the block imports them by that path.
+  const dir = dirname(globalRatchetMdPath());
+  const deleted = [];
+  for (const path of [join(dir, 'ratchet-model.md'), join(dir, 'ratchet-preset.md'), teamRatchetPath()]) {
+    try {
+      if (!existsSync(path)) continue;
+      // The team file is only ever replaced or removed when it carries our
+      // marker (syncTeamRatchet), so the same test decides here.
+      if (path === teamRatchetPath() && readFileSync(path, 'utf8').split('\n', 1)[0].trim() !== TEAM_RATCHET_MARKER) {
+        result.kept.push(ko ? `${path} (sprag가 만든 파일이 아닙니다)` : `${path} (not written by sprag)`);
+        continue;
+      }
+      rmSync(path, { force: true });
+      deleted.push(basename(path));
+    } catch (e) { failed(path, e); }
+  }
+  if (deleted.length) result.removed.push(deleted.join(', '));
+
+  const rmPath = globalRatchetMdPath();
+  try {
+    if (existsSync(rmPath)) {
+      const text = readFileSync(rmPath, 'utf8');
+      const count = harnessListRules({ scope: 'global' }).rules.length;
+      if (ratchetHasNoRules(text, count) && !isSymlink(rmPath)) {
+        // A header that is not one of this version's templates may have been
+        // edited by hand, so that one leaves a backup.
+        if (!['ko', 'en'].some((l) => harnessRatchetMdInitial({ lang: l }) === text)) {
+          const stamp = new Date().toISOString().replace(/[:.]/g, '').slice(0, 15);
+          const bak = `${rmPath}.bak-${stamp}`;
+          writePrivateFile(bak, text);
+          result.backedUp.push(bak);
+        }
+        rmSync(rmPath, { force: true });
+        result.removed.push(ko ? 'ratchet.md (등록된 룰이 없었습니다)' : 'ratchet.md (it held no rules)');
+      } else {
+        const what = count === 0
+          ? (ko ? '직접 쓴 내용이 있거나 링크입니다' : 'your own text, or a link')
+          : ko ? `직접 등록한 룰 ${count}건` : `${count} ${count === 1 ? 'rule' : 'rules'} you added`;
+        result.kept.push(`${rmPath} (${what})`);
+      }
+    }
+  } catch (e) { failed(rmPath, e); }
 
   return result;
 }

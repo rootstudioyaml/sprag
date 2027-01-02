@@ -18,6 +18,7 @@ sprag harness list / rm <N>       # view / delete rules (auto .bak)
 sprag harness off | on            # toggle the 🅷 chip
 ```
 
+- The block is written in the language set at install (English or Korean, changed with `sprag mode lang=en|ko`), and the score counts a section by its heading in either language. After a language change, run `sprag harness init` again to rewrite the block.
 - `promote` **requires** `--project`/`--global` in non-TTY contexts (scripts, LLM calls) — a scope choice is never silently made for the caller.
 - `pull` registers the **author-curated ratchet rules** bundled with the package (`presets/ratchet-rules.json` — only general-purpose rules promoted from real recurring mistakes) into your global ratchet (`~/.claude/ratchet.md`). `install`/`init` never auto-inject anything; `pull` is always opt-in and idempotent. Drop any rule you dislike with `harness rm`.
 - `seed` offers the same presets **one at a time**. Where `pull` registers the whole ratchet set in one go, `seed` covers the model-fitting presets too and asks about each of them in the first session after an install or upgrade ([below](#-seed-delegation-that-works-from-the-first-session)).

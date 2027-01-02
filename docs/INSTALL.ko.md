@@ -39,7 +39,7 @@ sprag install --agent codex
 npm i -g sprag-cli
 ```
 
-설치하면 Claude Code 화면 하단에 statusline이 곧바로 나타납니다. `--ignore-scripts` 옵션이나 sudo 사용 등으로 자동 등록이 되지 않았다면 `sprag install`을 실행해 직접 등록하십시오.
+설치하면 Claude Code 화면 하단에 statusline이 곧바로 나타납니다. `--ignore-scripts` 옵션이나 설치 스크립트를 막는 npm 설정, sudo 사용 등으로 자동 등록이 되지 않았다면 `sprag install`을 실행해 직접 등록하십시오. 설치 결과는 `sprag doctor`로 확인합니다.
 
 설치 한 번으로 **statusline과 Skill, SessionStart 훅, 🅷 Harness(5원칙), 최초 route-scan이** 모두 준비됩니다. Harness와 한국어 문체 지침은 **무엇이 추가되는지 보여 준 뒤 켤지 물어봅니다.** Harness는 `~/.claude/CLAUDE.md`에 표시가 붙은 블록으로 **추가되며**, 기존에 작성해 둔 내용은 백업한 뒤 그대로 보존합니다. 이미 설정되어 있는 경우에는 아무것도 바꾸지 않습니다.
 
@@ -77,11 +77,12 @@ claude plugin install sprag@sprag
 | SessionStart 훅 (route-scan 재분석) | 켜짐 | 위와 같습니다 |
 | UserPromptSubmit 훅 (brief 주입) | 켜짐 | 위와 같습니다 |
 | 최초 route-scan (최근 14일 로그 분석) | 설치 중 즉시 1회 실행 | 해당 없습니다 |
-| 🅷 Harness 5원칙 (`~/.claude/CLAUDE.md`) | 켜짐 (터미널에서는 내용을 보여 주고 한 번 묻습니다) | `harness uninit --global` · `SPRAG_NO_HARNESS=1` |
+| 🅷 Harness 5원칙 (`~/.claude/CLAUDE.md`) | 켜짐 (터미널에서는 내용을 보여 주고 한 번 묻습니다) | `harness uninit --global`, `sprag uninstall`, `SPRAG_NO_HARNESS=1` |
 | doc2md 훅 (Read·Edit·Write·프롬프트) | 켜짐 | `doc2md off` · `SPRAG_NO_DOC2MD=1` |
 | doc2md 변환기(markitdown venv) | 터미널에서 설치 여부를 묻고, 비대화형 설치에서는 명령만 안내합니다 | `doc2md install-converter` 로 나중에 설치 |
 | 한국어 문체 지침 | 시스템 로케일이 한국어면 켜짐 (터미널에서는 묻습니다) | `korean off` · `SPRAG_NO_KOREAN=1` |
 | compact-window 경고 칩 | 켜짐 | `compact-window off` |
+| 메뉴 막대 앱 Sprag Bar (Xcode 명령줄 도구가 있는 macOS) | 켜짐 (다음 Claude Code 세션에서 빌드해 띄웁니다) | `sprag bar off` |
 | 업데이트 안내 칩 | 켜짐 | `SPRAG_NO_UPDATE_CHECK=1` |
 | ⭐ 스타 안내 (라우팅·doc2md 절감이 $10 에 이르면 하루 동안 한 번만) | 켜짐 | `SPRAG_NO_NOTE=1` |
 | **compact-window 값 고정** (`autoCompactWindow` 500k) | **꺼짐 — 직접 실행해야 합니다** | `compact-window set --global` 또는 `--project`, 그리고 `--all-models` 또는 `--model <id>` |
