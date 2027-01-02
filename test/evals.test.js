@@ -7,7 +7,7 @@ import { tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { childEnv } from './helpers/child-env.js';
 import {
-  generate, staleFiles, writeAll, applyEvidenceBlock, serializeSite, buildBanner, EVIDENCE_START, EVIDENCE_END,
+  generate, staleFiles, writeAll, applyEvidenceBlock, serializeSite, buildBanner, proofTotals, EVIDENCE_START, EVIDENCE_END,
 } from '../scripts/evals/build.mjs';
 import { formatProof, run as runProof } from '../src/commands/proof.js';
 
@@ -171,6 +171,38 @@ test('both READMEs carry the generated block', () => {
     assert.equal(text.split(EVIDENCE_START).length, 2, `${f} has one start marker`);
     assert.equal(text.split(EVIDENCE_END).length, 2, `${f} has one end marker`);
   }
+});
+
+test('both README blocks open with the Proof Lab totals from banner.json', () => {
+  const b = JSON.parse(readFileSync(join(ROOT, 'site', 'proof', 'banner.json'), 'utf8'));
+  const h = b.handed;
+  const expected = {
+    'README.md': [
+      '### Replayed delegations',
+      `In the [Proof Lab](https://sprag.io/proof/) replays, Sprag handed off ${h.n} of ${b.n} real jobs. ` +
+        `Those ${h.n} cost ${h.savedPct}% less than Opus doing them: ${h.ok} answers were used as they came back, ` +
+        `${h.partial} were incomplete and ${h.fail} were wrong. All ${b.n} jobs together cost ${b.savedPct}% less.`,
+    ],
+    'README.ko.md': [
+      '### 재생으로 검증한 위임',
+      `[검증 Lab](https://sprag.io/proof/)에서 실제 작업 ${b.n}건을 다시 돌렸을 때 Sprag는 ${h.n}건을 위임했습니다. ` +
+        `위임한 ${h.n}건의 비용은 Opus가 직접 했을 때보다 ${h.savedPct}% 적었습니다. ` +
+        `${h.ok}건은 돌아온 답을 그대로 썼고 ${h.partial}건은 불완전했으며 틀린 답은 ${h.fail}건이었습니다. ` +
+        `${b.n}건 전체로는 ${b.savedPct}% 적게 들었습니다.`,
+    ],
+  };
+  for (const [file, [heading, paragraph]] of Object.entries(expected)) {
+    const text = readFileSync(join(ROOT, file), 'utf8').replace(/\r\n/g, '\n');
+    const block = text.slice(text.indexOf(EVIDENCE_START), text.indexOf(EVIDENCE_END));
+    assert.ok(block.startsWith(`${EVIDENCE_START}\n${heading}\n\n${paragraph}\n`), `${file} opens with the totals`);
+  }
+});
+
+test('a banner without a figure stops the README build instead of dropping the paragraph', () => {
+  const banner = JSON.parse(readFileSync(join(ROOT, 'site', 'proof', 'banner.json'), 'utf8'));
+  assert.throws(() => proofTotals(undefined, 'en'), /no number at "n"/);
+  delete banner.handed.ok;
+  assert.throws(() => proofTotals(banner, 'ko'), /no number at "handed\.ok"/);
 });
 
 test('sprag proof prints the table and --json prints the summary', () => {

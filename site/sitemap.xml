@@ -2,7 +2,7 @@
 <urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9" xmlns:xhtml="http://www.w3.org/1999/xhtml">
   <url>
     <loc>https://sprag.io/</loc>
-    <lastmod>2026-12-24</lastmod>
+    <lastmod>2027-01-02</lastmod>
     <changefreq>weekly</changefreq>
     <priority>1.0</priority>
     <xhtml:link rel="alternate" hreflang="en" href="https://sprag.io/?lang=en"/>
@@ -43,7 +43,7 @@
   </url>
   <url>
     <loc>https://sprag.io/docs/statusline/</loc>
-    <lastmod>2026-12-04</lastmod>
+    <lastmod>2027-01-01</lastmod>
     <changefreq>monthly</changefreq>
     <priority>0.6</priority>
     <xhtml:link rel="alternate" hreflang="en" href="https://sprag.io/docs/statusline/"/>
@@ -52,7 +52,7 @@
   </url>
   <url>
     <loc>https://sprag.io/docs/ko/statusline/</loc>
-    <lastmod>2026-12-04</lastmod>
+    <lastmod>2027-01-01</lastmod>
     <changefreq>monthly</changefreq>
     <priority>0.6</priority>
     <xhtml:link rel="alternate" hreflang="en" href="https://sprag.io/docs/statusline/"/>
@@ -97,7 +97,7 @@
   </url>
   <url>
     <loc>https://sprag.io/docs/harness/</loc>
-    <lastmod>2026-11-07</lastmod>
+    <lastmod>2026-12-24</lastmod>
     <changefreq>monthly</changefreq>
     <priority>0.6</priority>
     <xhtml:link rel="alternate" hreflang="en" href="https://sprag.io/docs/harness/"/>
@@ -106,7 +106,7 @@
   </url>
   <url>
     <loc>https://sprag.io/docs/ko/harness/</loc>
-    <lastmod>2026-11-13</lastmod>
+    <lastmod>2026-12-24</lastmod>
     <changefreq>monthly</changefreq>
     <priority>0.6</priority>
     <xhtml:link rel="alternate" hreflang="en" href="https://sprag.io/docs/harness/"/>
@@ -133,7 +133,7 @@
   </url>
   <url>
     <loc>https://sprag.io/docs/gateways/</loc>
-    <lastmod>2026-11-10</lastmod>
+    <lastmod>2026-12-24</lastmod>
     <changefreq>monthly</changefreq>
     <priority>0.6</priority>
     <xhtml:link rel="alternate" hreflang="en" href="https://sprag.io/docs/gateways/"/>
@@ -169,7 +169,7 @@
   </url>
   <url>
     <loc>https://sprag.io/docs/commands/</loc>
-    <lastmod>2026-12-12</lastmod>
+    <lastmod>2027-01-02</lastmod>
     <changefreq>monthly</changefreq>
     <priority>0.6</priority>
     <xhtml:link rel="alternate" hreflang="en" href="https://sprag.io/docs/commands/"/>
@@ -178,7 +178,7 @@
   </url>
   <url>
     <loc>https://sprag.io/docs/ko/commands/</loc>
-    <lastmod>2026-12-12</lastmod>
+    <lastmod>2027-01-02</lastmod>
     <changefreq>monthly</changefreq>
     <priority>0.6</priority>
     <xhtml:link rel="alternate" hreflang="en" href="https://sprag.io/docs/commands/"/>
@@ -202,6 +202,24 @@
     <xhtml:link rel="alternate" hreflang="en" href="https://sprag.io/docs/data/"/>
     <xhtml:link rel="alternate" hreflang="ko" href="https://sprag.io/docs/ko/data/"/>
     <xhtml:link rel="alternate" hreflang="x-default" href="https://sprag.io/docs/data/"/>
+  </url>
+  <url>
+    <loc>https://sprag.io/docs/enterprise/</loc>
+    <lastmod>2027-01-02</lastmod>
+    <changefreq>monthly</changefreq>
+    <priority>0.6</priority>
+    <xhtml:link rel="alternate" hreflang="en" href="https://sprag.io/docs/enterprise/"/>
+    <xhtml:link rel="alternate" hreflang="ko" href="https://sprag.io/docs/ko/enterprise/"/>
+    <xhtml:link rel="alternate" hreflang="x-default" href="https://sprag.io/docs/enterprise/"/>
+  </url>
+  <url>
+    <loc>https://sprag.io/docs/ko/enterprise/</loc>
+    <lastmod>2027-01-02</lastmod>
+    <changefreq>monthly</changefreq>
+    <priority>0.6</priority>
+    <xhtml:link rel="alternate" hreflang="en" href="https://sprag.io/docs/enterprise/"/>
+    <xhtml:link rel="alternate" hreflang="ko" href="https://sprag.io/docs/ko/enterprise/"/>
+    <xhtml:link rel="alternate" hreflang="x-default" href="https://sprag.io/docs/enterprise/"/>
   </url>
   <url>
     <loc>https://sprag.io/docs/korean-style/</loc>

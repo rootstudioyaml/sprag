@@ -154,6 +154,8 @@ LLMRouterBench(Findings of ACL 2026)에서 오프라인으로 측정했습니다
 <!-- sprag:evidence:start -->
 ### 재생으로 검증한 위임
 
+[검증 Lab](https://sprag.io/proof/)에서 실제 작업 68건을 다시 돌렸을 때 Sprag는 34건을 위임했습니다. 위임한 34건의 비용은 Opus가 직접 했을 때보다 56% 적었습니다. 31건은 돌아온 답을 그대로 썼고 3건은 불완전했으며 틀린 답은 0건이었습니다. 68건 전체로는 22% 적게 들었습니다.
+
 위임 사례 10건을 라운드 3개에 걸쳐 실행 71회로 다시 돌렸고 가장 최근 재생은 2026-11-07입니다.
 
 | 사례 | 추천 설정 | 판정 | Opus 대비 비용 |
@@ -279,6 +281,7 @@ Codex에는 기본 훅과 `AGENTS.md` 하네스, 범위별 래칫 규칙, 한국
 | [Codex](https://sprag.io/docs/ko/codex/) | 설치, 패널, 기본 훅, 자동 후보, 프리셋, 집계 한계 |
 | [설치와 기본 설정](https://github.com/rootstudioyaml/sprag/blob/main/docs/INSTALL.ko.md) | 설치 직후 켜지는 기능, 직접 켜야 하는 기능, 끄는 방법 |
 | [Sprag 이 보내는 데이터](https://sprag.io/docs/ko/data/) | 오픈소스, Pro, Enterprise 플랜별로 밖으로 나가는 항목, 볼 수 있는 사람, 끄는 방법 |
+| [조직에 Sprag 도입하기](https://sprag.io/docs/ko/enterprise/) | 라이선스, 공급망과 SBOM, 거버넌스, 성숙도, 보안, 폐쇄망, 데이터 항목의 답과 근거 문서 |
 | [statusline](https://github.com/rootstudioyaml/sprag/blob/main/docs/STATUSLINE.ko.md) | 세그먼트 의미, 경고 칩, 토큰 급증 원인 코드, 업데이트 안내 |
 | [명령](https://github.com/rootstudioyaml/sprag/blob/main/docs/COMMANDS.ko.md) | 전체 서브커맨드와 CLI 옵션 |
 | [Harness](https://github.com/rootstudioyaml/sprag/blob/main/docs/HARNESS.ko.md) | 5원칙, 래칫 승격, compact-window 고정, seed 프리셋 |

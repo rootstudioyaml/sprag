@@ -139,6 +139,14 @@ const MANIFEST = [
     keywords: ['sprag privacy', 'sprag telemetry', 'sprag data collection', 'claude code tool privacy', 'what does sprag send'],
   },
   {
+    slug: 'enterprise',
+    src: 'ENTERPRISE.md',
+    title: 'Adopting Sprag in an organization',
+    description:
+      'What a company review asks about Sprag, with the source for each answer: license, supply chain and SBOM, governance, maturity, security, restricted networks and data.',
+    keywords: ['sprag enterprise', 'claude code tool security review', 'sprag sbom', 'sprag license', 'claude code proxy offline'],
+  },
+  {
     slug: 'korean-style',
     src: 'KOREAN-STYLE.md',
     title: 'Korean writing style gate for Claude Code output',
@@ -362,7 +370,7 @@ const FONT_LINKS = `<link rel="preconnect" href="https://fonts.googleapis.com" /
 <script>try{var t=localStorage.getItem('sprag-theme');if(t==='light'||t==='dark')document.documentElement.dataset.theme=t}catch(e){}</script>
 ${TOKENS_LINK}
 ${fontBlock()}
-<link rel="stylesheet" href="/assets/site-header.css?v=4" />`;
+<link rel="stylesheet" href="/assets/site-header.css?v=5" />`;
 
 const BRAND_SVG = `<svg viewBox="0 0 64 64" aria-hidden="true">
         <path fill="currentColor" fill-rule="evenodd" d="M3 32a29 29 0 1 0 58 0a29 29 0 1 0 -58 0ZM9 32a23 23 0 1 0 46 0a23 23 0 1 0 -46 0ZM21.5 32a10.5 10.5 0 1 0 21 0a10.5 10.5 0 1 0 -21 0ZM25.5 32a6.5 6.5 0 1 0 13 0a6.5 6.5 0 1 0 -13 0Z"/>
@@ -532,13 +540,14 @@ const THEME_TOGGLE = `<button class="theme-tg" type="button" aria-label="Light /
       </button>`;
 
 // Same markup and link order as the home header (site/index.html). The language toggle is two links here
-// because each language is its own page.
+// because each language is its own page. A link cannot be "pressed", so the current one is marked with
+// aria-current where the home page's buttons use aria-pressed.
 function headerHtml({ lang, docsHref, hasKo, enUrl, koUrl }) {
   let langSwitch = '';
   if (hasKo) {
     langSwitch = `<span class="lang" role="group" aria-label="Language">
-        <a href="${enUrl}" aria-pressed="${lang === 'en'}">EN</a>
-        <a href="${koUrl}" aria-pressed="${lang === 'ko'}">KO</a>
+        <a href="${enUrl}"${lang === 'en' ? ' aria-current="true"' : ''}>EN</a>
+        <a href="${koUrl}"${lang === 'ko' ? ' aria-current="true"' : ''}>KO</a>
       </span>`;
   }
   // The site pages pick their language from ?lang= first, so a Korean doc keeps the reader in Korean.

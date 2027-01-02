@@ -194,6 +194,8 @@ Every delegated run records its own price difference, so `sprag route-scan savin
 <!-- sprag:evidence:start -->
 ### Replayed delegations
 
+In the [Proof Lab](https://sprag.io/proof/) replays, Sprag handed off 34 of 68 real jobs. Those 34 cost 56% less than Opus doing them: 31 answers were used as they came back, 3 were incomplete and 0 were wrong. All 68 jobs together cost 22% less.
+
 10 real delegations were replayed across 3 rounds in 71 runs, the latest on 2026-11-07.
 
 | Case | Recommended setup | Verdict | Cost vs Opus |
@@ -340,6 +342,7 @@ Every subcommand, flag and the output-language setting: [command reference](http
 | [Codex](https://sprag.io/docs/codex/) | Installation, panel, native hooks, automatic candidates, presets, and accounting limits |
 | [Install](https://github.com/rootstudioyaml/sprag/blob/main/docs/INSTALL.md) | What the install turns on, what stays manual, how to turn each part off |
 | [What Sprag sends](https://sprag.io/docs/data/) ([한국어](https://sprag.io/docs/ko/data/)) | Every outbound item by plan (open source, Pro, Enterprise), who can see it, and how to turn it off |
+| [Adopting in an organization](https://sprag.io/docs/enterprise/) ([한국어](https://sprag.io/docs/ko/enterprise/)) | License, supply chain and SBOM, governance, maturity, security, restricted networks and data, with the source for each |
 | [Statusline](https://github.com/rootstudioyaml/sprag/blob/main/docs/STATUSLINE.md) | Segments, warning chips, spike issue codes, update notifications |
 | [Commands](https://github.com/rootstudioyaml/sprag/blob/main/docs/COMMANDS.md) | Full CLI surface |
 | [Harness](https://github.com/rootstudioyaml/sprag/blob/main/docs/HARNESS.md) | The five principles, rule promotion, compact-window pinning, seed presets |

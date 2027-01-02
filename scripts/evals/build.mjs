@@ -341,13 +341,44 @@ export function buildSummaryMd(summary, conditions) {
   ].join('\n');
 }
 
-export function buildEvidenceBlock(summary, conditions, lang) {
+/**
+ * The README's opening paragraph: the Proof Lab totals the home page states, from the same figures as
+ * site/proof/banner.json. A missing figure throws, so a README is never written without them.
+ */
+export function proofTotals(banner, lang) {
+  const figure = (path) => {
+    const value = path.split('.').reduce((o, k) => o?.[k], banner);
+    if (!Number.isFinite(value)) throw new Error(`evals: banner.json has no number at "${path}"`);
+    return value;
+  };
+  const n = figure('n');
+  const savedPct = figure('savedPct');
+  const handed = figure('handed.n');
+  const handedSaved = figure('handed.savedPct');
+  const ok = figure('handed.ok');
+  const partial = figure('handed.partial');
+  const fail = figure('handed.fail');
+  if (lang === 'ko') {
+    return `[검증 Lab](${PROOF_URL})에서 실제 작업 ${n}건을 다시 돌렸을 때 Sprag는 ${handed}건을 위임했습니다. ` +
+      `위임한 ${handed}건의 비용은 Opus가 직접 했을 때보다 ${handedSaved}% 적었습니다. ` +
+      `${ok}건은 돌아온 답을 그대로 썼고 ${partial}건은 불완전했으며 틀린 답은 ${fail}건이었습니다. ` +
+      `${n}건 전체로는 ${savedPct}% 적게 들었습니다.`;
+  }
+  return `In the [Proof Lab](${PROOF_URL}) replays, Sprag handed off ${handed} of ${n} real jobs. ` +
+    `Those ${handed} cost ${handedSaved}% less than Opus doing them: ${ok} answers were used as they came back, ` +
+    `${partial} were incomplete and ${fail} were wrong. All ${n} jobs together cost ${savedPct}% less.`;
+}
+
+export function buildEvidenceBlock(summary, conditions, lang, banner) {
+  const totals = proofTotals(banner, lang);
   const condById = new Map(conditions.map((c) => [c.id, c]));
   const latest = summary.items.slice(-8).reverse();
   const rows = latest.map((it) => itemRow(it, condById, lang, lang));
   if (lang === 'ko') {
     return [
       '### 재생으로 검증한 위임',
+      '',
+      totals,
       '',
       `위임 사례 ${summary.cases}건을 라운드 ${summary.rounds.length}개에 걸쳐 실행 ${summary.runs}회로 다시 돌렸고 가장 최근 재생은 ${summary.latest}입니다.`,
       '',
@@ -358,6 +389,8 @@ export function buildEvidenceBlock(summary, conditions, lang) {
   }
   return [
     '### Replayed delegations',
+    '',
+    totals,
     '',
     `${summary.cases} real delegations were replayed across ${summary.rounds.length} rounds in ${summary.runs} runs, the latest on ${summary.latest}.`,
     '',
@@ -456,7 +489,8 @@ export function generate({ repoRoot = DEFAULT_REPO_ROOT, evalsDir = join(repoRoo
   if (siteData.bulk && existsSync(bulkNotesPath)) siteData.bulk.notes = readJson(bulkNotesPath);
   files.set(join(repoRoot, 'site', 'proof', 'data.json'), serializeSite(siteData));
   // The home page banner needs five totals, not the whole 480 KB data.json.
-  const bannerText = serializePretty(buildBanner(siteData));
+  const banner = buildBanner(siteData);
+  const bannerText = serializePretty(banner);
   files.set(join(repoRoot, 'site', 'proof', 'banner.json'), bannerText);
   // Crawlers that skip JavaScript read the summary and JSON-LD written into the proof page.
   const proofIndex = join(repoRoot, 'site', 'proof', 'index.html');
@@ -470,7 +504,7 @@ export function generate({ repoRoot = DEFAULT_REPO_ROOT, evalsDir = join(repoRoo
   for (const t of README_TARGETS) {
     const path = join(repoRoot, t.file);
     if (!existsSync(path)) continue;
-    const block = buildEvidenceBlock(summary, corpus.conditions, t.lang);
+    const block = buildEvidenceBlock(summary, corpus.conditions, t.lang, banner);
     if (privacyRe().test(block)) throw new Error(`evals: privacy check failed in the ${t.file} evidence block`);
     const next = applyEvidenceBlock(readFileSync(path, 'utf8'), block, t.anchor);
     files.set(path, next);

@@ -82,6 +82,12 @@ test('bold, italic and link nesting', () => {
   assert.match(html, /<a href="https:\/\/x\.test">link<\/a>/);
 });
 
+function assertLanguageLinks(html, current, other, name) {
+  assert.doesNotMatch(html, /aria-pressed/, name);
+  assert.match(html, new RegExp(`<a href="[^"]+" aria-current="true">${current}</a>`), name);
+  assert.match(html, new RegExp(`<a href="[^"]+">${other}</a>`), name);
+}
+
 test('build({ outDir }) generates the full site/docs tree', () => {
   const outDir = mkdtempSync(join(tmpdir(), 'sprag-site-docs-'));
   try {
@@ -99,6 +105,9 @@ test('build({ outDir }) generates the full site/docs tree', () => {
       assert.doesNotMatch(html, /```/);
       assert.doesNotMatch(html, /\]\(\.\//);
       assert.doesNotMatch(html, /\]\(\.\.\//);
+      // The language toggle is two links: aria-pressed is not allowed on a link, so the current
+      // language carries aria-current and the other one nothing.
+      if (e.hasKo) assertLanguageLinks(html, 'EN', 'KO', e.slug);
 
       if (e.hasKo) {
         const koPath = join(outDir, 'docs', 'ko', e.slug, 'index.html');
@@ -107,6 +116,7 @@ test('build({ outDir }) generates the full site/docs tree', () => {
         assert.match(koHtml, /rel="canonical"/);
         assert.match(koHtml, /application\/ld\+json/);
         assert.doesNotMatch(koHtml, /```/);
+        assertLanguageLinks(koHtml, 'KO', 'EN', e.slug);
       }
     }
 
@@ -170,6 +180,11 @@ test('Codex site capture comes from an isolated CLI example', () => {
     }
     assert.ok(!html.includes(tmpdir()), 'no temporary or user paths in the public capture');
   } finally { rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }); }
+});
+
+test('the header stylesheet fills the current language link as it fills a pressed button', () => {
+  const css = readFileSync(join(ROOT, 'site', 'assets', 'site-header.css'), 'utf8');
+  assert.match(css, /\.lang button\[aria-pressed=true\],header\.site-hdr \.lang a\[aria-current=true\]\{background:/);
 });
 
 test('landing page assets exist and copy icon references a real SVG id', () => {
